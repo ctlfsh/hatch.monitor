@@ -1,5 +1,7 @@
 # Sentimentor Worker Setup
 
+> **Not ready to hand out yet:** give a friend a `scraper`-role key only (bugfixes-updates-dec.md §5.1); finish `external-api.md` before sending this.
+
 You need: Docker installed. Nothing else.
 
 ## Quick start (Docker)
