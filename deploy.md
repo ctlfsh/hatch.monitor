@@ -236,6 +236,14 @@ curl http://localhost:8000/healthz
 
 Expected response: `{"ok":true}`
 
+Apply schema migrations. `db/init.sql` only creates the baseline schema; everything since lives in `db/migrations/`:
+
+```bash
+docker compose --profile tools run --rm tools python tools/migrate.py
+```
+
+Re-run it after every `git pull` that adds files under `db/migrations/`. `--status` lists applied and pending migrations without changing anything.
+
 ---
 
 ## Step 6: Seed the URL List

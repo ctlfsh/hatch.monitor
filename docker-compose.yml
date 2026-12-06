@@ -38,7 +38,7 @@ services:
     volumes:
       - ./coordinator/keys.json:/app/keys.json:ro
     ports:
-      - "100.99.91.99:8000:8000"
+      - "${COORDINATOR_BIND:-127.0.0.1}:8000:8000"
     logging:
       driver: json-file
       options:
@@ -119,6 +119,7 @@ services:
       DATABASE_URL: postgresql://sentimentor:${POSTGRES_PASSWORD}@postgres:5432/sentimentor
     volumes:
       - ./tools:/app/tools
+      - ./db:/app/db:ro
     working_dir: /app
 
   pgweb:

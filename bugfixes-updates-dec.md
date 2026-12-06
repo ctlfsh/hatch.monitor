@@ -30,7 +30,7 @@ happens afterwards as a separate troubleshooting pass.
 | **Secrets housekeeping** | Done 2026-12-06. `output.txt` moved out of the repo to `~/wrangling/sentimentor-v2-output.txt`; it still contains the keys, so treat that file as a secret. `.gitignore` extended. The README LLM prompt was discarded; its content is in `bugfix-scrapes.md`. |
 | **Python** | **Stay on the current versions** (Q14). Images: coordinator, sentiment and tools on `python:3.12-slim`. The scraper uses the Playwright `v1.44.0-jammy` image's system Python, **3.10**, so scraper code must stay 3.10-compatible (no `except*`, `tomllib`, or `typing.Self`). Local test venvs use the same versions through `uv` (`uv venv --python 3.12` / `--python 3.10`). The Mac's system Python 3.14 is not used. |
 | **Git** | Work on branch `dec-fixes`. Commit once per phase with explicit paths, **never `git add .` or `-A`**. Do not push. First commit: add the untracked `.gitignore`, `.github/` and the existing `.md` docs, so the repo state is real before code changes. |
-| **Docker CLI** | OrbStack's CLI is not on PATH in non-interactive shells. Every shell needs `export PATH="/Applications/OrbStack.app/Contents/MacOS/xbin:$PATH"`. Running `orb` once interactively can also fix PATH permanently. |
+| **Docker CLI** | OrbStack's CLI is not on PATH in non-interactive shells. Every shell needs `export PATH="/Applications/OrbStack.app/Contents/MacOS/xbin:$PATH"`. Running `orb` once interactively can also fix PATH permanently. The `docker compose` plugin is also not registered (`~/.docker/cli-plugins` doesn't exist), so locally use the standalone **`docker-compose`** binary from the same directory. The commands are identical apart from the hyphen. |
 | **Out of scope for this run** | §7.6 URL hygiene (needs 5+ real cycles). §7.7 Playwright and stealth bump. Moving docs into `docs/` (§7.8): the banners and README are in scope, the `git mv` reorganization is not, so this plan's own paths stay valid. |
 
 ---
@@ -281,6 +281,9 @@ some dead ones taken from `failed_urls.txt`:
 source .env   # for $ADMIN_KEY
 curl -s -X POST -H "X-API-Key: $ADMIN_KEY" "localhost:8000/admin/start-cycle?started_by=local-baseline&limit=0"
 docker compose exec -T postgres psql -U sentimentor -d sentimentor <<'SQL'
+-- sync_urls inserts with the schema default needs_scraping = true, so on a fresh DB every
+-- seeded URL is already eligible before any cycle. Clear them all first (found during the run).
+UPDATE urls SET needs_scraping = false;
 UPDATE urls SET needs_scraping = true, scrape_attempts = 0
 WHERE url IN ('https://nih.gov','https://cdc.gov','https://irs.gov','https://nasa.gov','https://hud.gov',
               'https://whitehouse.gov','https://state.gov','https://treasury.gov','https://ssa.gov')
@@ -2591,24 +2594,25 @@ on this Mac.
 - [ ] `[ops]` nalu01 manual `pg_dump --clean --if-exists` backup, copied off the box
 
 ### Phase L: Local stack (this Mac)
-- [ ] `export PATH="/Applications/OrbStack.app/Contents/MacOS/xbin:$PATH"`; confirm the engine is arm64 29.x
-- [ ] `git switch -c dec-fixes`; first commit: `.gitignore`, `.github/`, and the existing `.md` docs (explicit paths, no `git add .`)
-- [ ] `docker-compose.yml`: coordinator port → `${COORDINATOR_BIND:-127.0.0.1}:8000:8000`; document `COORDINATOR_BIND` in `.env.example`
-- [ ] Local `.env`: `CYCLE_URL_LIMIT=40` (local file, not committed)
-- [ ] Record the pyright baseline error count for each service before any code change (Q23)
-- [ ] Bring up postgres and the coordinator; `healthz` OK; `sync_urls.py` seeds about 1,200 URLs
-- [ ] Bring up both scrapers and the sentiment worker on the **old** code
-- [ ] Confirm the scraper image's Python: `docker compose run --rm --entrypoint python3 scraper-worker-1 --version` (expected 3.10.x; if different, use that version for the scraper test venv)
+- [x] `export PATH="/Applications/OrbStack.app/Contents/MacOS/xbin:$PATH"`; confirm the engine is arm64 29.x
+- [x] `git switch -c dec-fixes`; first commit: `.gitignore`, `.github/`, and the existing `.md` docs (explicit paths, no `git add .`)
+- [x] `docker-compose.yml`: coordinator port → `${COORDINATOR_BIND:-127.0.0.1}:8000:8000`; document `COORDINATOR_BIND` in `.env.example`
+- [x] Local `.env`: `CYCLE_URL_LIMIT=40` (local file, not committed)
+- [x] Record the pyright baseline error count for each service before any code change (Q23)
+  - Baseline (pyright basic, run from inside each service dir): scraper-worker 1, sentiment-worker 0, coordinator 3, tools 1.
+- [x] Bring up postgres and the coordinator; `healthz` OK; `sync_urls.py` seeds about 1,200 URLs
+- [x] Bring up both scrapers and the sentiment worker on the **old** code
+- [x] Confirm the scraper image's Python: `docker compose run --rm --entrypoint python3 scraper-worker-1 --version` (expected 3.10.x; if different, use that version for the scraper test venv)
 - [ ] Baseline targeted cycle (§L.3); confirm Finding 1 reproduces locally (fast `GOTO OK` → `SUBPROCESS TIMEOUT`); confirm Finding 4 fake successes; save the snapshot and logs in the scratchpad
 - [ ] Wait for sentiment to classify the baseline successes; create the deliberate partial set (§L.3)
 - [ ] Commit Phase L (compose and `.env.example` only)
 
 ### Phase 1: Migration tooling
-- [ ] Create `db/migrations/` (with a `README` line: forward-only, idempotent, `NNN_name.sql`)
-- [ ] Write `tools/migrate.py` (`--status`, a transaction per file, `schema_migrations`)
-- [ ] Mount `./db:/app/db:ro` in the `tools` compose service; rebuild the tools image
-- [ ] Local: `--status` → apply → "Nothing to do"; a broken file rolls back (then remove the broken file)
-- [ ] Add the `migrate.py` step to `deploy.md` Step 5
+- [x] Create `db/migrations/` (with a `README` line: forward-only, idempotent, `NNN_name.sql`)
+- [x] Write `tools/migrate.py` (`--status`, a transaction per file, `schema_migrations`)
+- [x] Mount `./db:/app/db:ro` in the `tools` compose service; rebuild the tools image
+- [x] Local: `--status` → apply → "Nothing to do"; a broken file rolls back (then remove the broken file)
+- [x] Add the `migrate.py` step to `deploy.md` Step 5
 - [ ] Commit Phase 1
 
 ### Phase 2: Scraper (Findings 1, 4, UA)
@@ -2619,7 +2623,7 @@ on this Mac.
 - [ ] Derive the UA Chrome major version from `browser.version`
 - [ ] `coordinator/main.py`: `warning: str | None = None` on `ScrapeResult`
 - [ ] `FETCH_TIMEOUT=60` in `.env.example`, both compose scraper services, and the local `.env`
-- [ ] `.dockerignore` in `scraper-worker/`, `sentiment-worker/`, `coordinator/` and `tools/` (`.venv/`, `tests/`, `.pytest_cache/`, `__pycache__/`) (Q26)
+- [x] `.dockerignore` in `scraper-worker/`, `sentiment-worker/`, `coordinator/` and `tools/` (`.venv/`, `tests/`, `.pytest_cache/`, `__pycache__/`) (Q26)
 - [ ] `scraper-worker/tests/` (`__init__.py`, `helpers.py`, `test_proc.py`); run as `.venv/bin/python -m pytest tests -q` from `scraper-worker/` (Q27); passes in a uv 3.10 venv
 - [ ] Code default `FETCH_TIMEOUT` → 60 in `worker.py` (Q28)
 - [ ] Rebuild the scrapers; re-run the targeted cycle; L.4 row 2 passes
