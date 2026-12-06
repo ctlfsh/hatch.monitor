@@ -1,5 +1,7 @@
 # Scraper Timeout Bug — 437 Previously-Successful Sites Failing
 
+> **Dec 2026:** root cause re-diagnosed — see bugfixes-updates-dec.md §2.1. The networkidle→load change stands; the timeout cause was the subprocess queue hang (pages with >64 KB HTML blocked the child at exit until FETCH_TIMEOUT).
+
 ## Background
 
 After the first full cycle run under the new per-cycle flag architecture (bugfix-pending.md),
