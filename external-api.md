@@ -404,5 +404,5 @@ docker compose up -d
 - [ ] Send them: key + `COORDINATOR_URL=https://api.hatch.watch` + the compose snippet from Part 4
 
 **Optional hardening (future):**
-- [ ] Add role-based key checks so scraper keys can't call admin endpoints
+- [x] Add role-based key checks so scraper keys can't call admin endpoints (Dec 2026, bugfixes-updates-dec.md §5.1)
 - [ ] Add rate limiting if you have many external contributors
