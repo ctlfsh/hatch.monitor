@@ -1,0 +1,13 @@
+[Unit]
+Description=Sentimentor v2 PostgreSQL backup
+After=docker.service
+Requires=docker.service
+OnFailure=sentimentor-alert@%n.service
+
+[Service]
+Type=oneshot
+EnvironmentFile=-/etc/sentimentor-backup.env
+ExecStart=/usr/local/bin/sentimentor-backup.sh
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=sentimentor-backup
