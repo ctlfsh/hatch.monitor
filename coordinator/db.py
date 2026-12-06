@@ -1,6 +1,8 @@
 import logging
 import os
+from collections.abc import Sequence
 from datetime import datetime
+from typing import Protocol
 
 import asyncpg
 
@@ -12,11 +14,14 @@ _pool: asyncpg.Pool | None = None
 async def get_pool() -> asyncpg.Pool:
     global _pool
     if _pool is None:
-        _pool = await asyncpg.create_pool(
+        pool = await asyncpg.create_pool(
             os.environ["DATABASE_URL"],
             min_size=2,
             max_size=10,
         )
+        if pool is None:
+            raise RuntimeError("asyncpg.create_pool returned no pool")
+        _pool = pool
     return _pool
 
 
@@ -115,6 +120,10 @@ async def claim_job(pool: asyncpg.Pool, worker_name: str, max_scrape_attempts: i
             return {'job_id': job['job_id'], 'url': row['url']}
 
 
+class JobOwnershipError(Exception):
+    pass
+
+
 async def complete_job(
     pool: asyncpg.Pool,
     job_id: int,
@@ -127,92 +136,82 @@ async def complete_job(
     scraped_at: datetime,
     worker_name: str | None = None,
     cycle_started_at: datetime | None = None,
+    warning: str | None = None,
+    owner: str | None = None,
 ) -> int:
     async with pool.acquire() as conn:
         async with conn.transaction():
-            # Fetch job first — if missing (already reclaimed), bail without touching urls or scrape_results.
-            job = await conn.fetchrow(
-                "SELECT url_id, status FROM jobs WHERE id = $1", job_id
-            )
+            # FOR UPDATE serializes against reclaim_timed_out_jobs deleting this row concurrently.
+            job = await conn.fetchrow("SELECT url_id, claimed_by FROM jobs WHERE id = $1 FOR UPDATE", job_id)
             if job is None:
                 raise ValueError(f"job_id {job_id} not found")
-
-            if job['status'] != 'in_progress':
-                log.warning("job %d arrived late (status=%s) — inserting result anyway", job_id, job['status'])
-
+            if owner is not None and job['claimed_by'] != owner:
+                raise JobOwnershipError(f"job_id {job_id} is claimed by another worker")
             url_id = job['url_id']
 
             if text_hash is None:
-                # Error result — always insert, no dedup. Increment scrape_attempts.
-                result = await conn.fetchrow("""
+                # Error result — always insert, no dedup. needs_scraping stays true so the URL
+                # is retried up to MAX_SCRAPE_ATTEMPTS.
+                scrape_result_id = await conn.fetchval("""
                     INSERT INTO scrape_results
                         (url_id, scraped_at, status_code, title, text, word_count,
                          text_hash, error, scraped_by, cycle_started_at)
-                    VALUES ($1, $2, $3, $4, $5, $6, NULL, $7, $8, $9)
+                    VALUES ($1, $2, $3, $4, NULL, 0, NULL, $5, $6, $7)
                     RETURNING id
-                """, url_id, scraped_at, status_code, title, text, word_count,
-                    error, worker_name, cycle_started_at)
-
-                # Leave needs_scraping = true so the URL can be retried (up to MAX_SCRAPE_ATTEMPTS).
-                await conn.execute("""
-                    UPDATE urls SET scrape_attempts = scrape_attempts + 1 WHERE id = $1
-                """, url_id)
+                """, url_id, scraped_at, status_code, title, error, worker_name, cycle_started_at)
+                await conn.execute(
+                    "UPDATE urls SET scrape_attempts = scrape_attempts + 1, updated_at = now() WHERE id = $1",
+                    url_id)
             else:
-                # Successful result — dedup on (url_id, text_hash).
-                # On conflict (same content), update scraped_at and cycle_started_at so the record stays current.
-                result = await conn.fetchrow("""
+                # Content row deduped on (url_id, text_hash); scraped_at means "last seen".
+                # Every sighting is recorded in scrape_observations.
+                scrape_result_id = await conn.fetchval("""
                     INSERT INTO scrape_results
                         (url_id, scraped_at, status_code, title, text, word_count,
                          text_hash, error, scraped_by, cycle_started_at)
-                    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+                    VALUES ($1, $2, $3, $4, $5, $6, $7, NULL, $8, $9)
                     ON CONFLICT (url_id, text_hash) WHERE text_hash IS NOT NULL
-                    DO UPDATE SET
-                        scraped_at       = EXCLUDED.scraped_at,
-                        scraped_by       = EXCLUDED.scraped_by,
-                        cycle_started_at = EXCLUDED.cycle_started_at
+                    DO UPDATE SET scraped_at = GREATEST(scrape_results.scraped_at, EXCLUDED.scraped_at)
                     RETURNING id
-                """, url_id, scraped_at, status_code, title, text, word_count,
-                    text_hash, error, worker_name, cycle_started_at)
-
-                # Mark done — whether dedup fired or not, the URL was successfully scraped.
+                """, url_id, scraped_at, status_code, title, text, word_count, text_hash,
+                    worker_name, cycle_started_at)
                 await conn.execute("""
-                    UPDATE urls SET needs_scraping = false WHERE id = $1
-                """, url_id)
+                    INSERT INTO scrape_observations
+                        (url_id, scrape_result_id, observed_at, cycle_started_at, scraped_by, status_code, warning)
+                    VALUES ($1, $2, $3, $4, $5, $6, $7)
+                """, url_id, scrape_result_id, scraped_at, cycle_started_at, worker_name, status_code, warning)
+                await conn.execute(
+                    "UPDATE urls SET needs_scraping = false, updated_at = now() WHERE id = $1", url_id)
 
-            scrape_result_id = result['id'] if result else await conn.fetchval(
-                "SELECT id FROM scrape_results WHERE url_id = $1 AND text_hash = $2",
-                url_id, text_hash
-            )
-
-            # Delete the job row — jobs table is now a pure in-flight tracker.
             await conn.execute("DELETE FROM jobs WHERE id = $1", job_id)
-
             return scrape_result_id
 
 
-async def fail_job(pool: asyncpg.Pool, job_id: int, error: str):
-    async with pool.acquire() as conn:
-        await conn.execute(
-            "UPDATE jobs SET status = 'failed', error = $1 WHERE id = $2",
-            error, job_id
-        )
-
-
-async def reclaim_timed_out_jobs(pool: asyncpg.Pool) -> int:
+async def reclaim_timed_out_jobs(pool: asyncpg.Pool, timeout_seconds: int = 300) -> int:
     async with pool.acquire() as conn:
         # Atomically delete timed-out in_progress jobs and increment scrape_attempts on their URLs.
         result = await conn.execute("""
             WITH timed_out AS (
                 DELETE FROM jobs
                 WHERE status = 'in_progress'
-                  AND claimed_at < now() - interval '5 minutes'
+                  AND claimed_at < now() - make_interval(secs => $1)
                 RETURNING url_id
             )
             UPDATE urls SET scrape_attempts = scrape_attempts + 1
             WHERE id IN (SELECT url_id FROM timed_out)
-        """)
+        """, float(timeout_seconds))
         count = int(result.split()[-1])
         return count
+
+
+UNCLASSIFIED_WHERE = """
+    sr.text_hash IS NOT NULL
+    AND sr.status_code = 200
+    AND sr.word_count >= 50
+    AND NOT EXISTS (SELECT 1 FROM sentiment_runs sn
+                    WHERE sn.scrape_result_id = sr.id AND sn.model = $1 AND sn.prompt_version = $2)
+"""
+COOLDOWN_OK = "(sf.attempts IS NULL OR sf.attempts < $3 OR sf.last_attempt_at < now() - interval '24 hours')"
 
 
 async def get_unclassified_scrapes(
@@ -220,54 +219,103 @@ async def get_unclassified_scrapes(
     model: str,
     prompt_version: str,
     batch_size: int = 20,
+    max_attempts: int = 5,
 ) -> list[dict]:
     async with pool.acquire() as conn:
-        rows = await conn.fetch("""
+        rows = await conn.fetch(f"""
             SELECT sr.id AS scrape_result_id, u.url, sr.title, sr.text, sr.scraped_at
             FROM scrape_results sr
             JOIN urls u ON u.id = sr.url_id
-            WHERE sr.status_code = 200
-              AND sr.word_count >= 50
-              AND NOT EXISTS (
-                  SELECT 1 FROM sentiment_runs sn
-                  WHERE sn.scrape_result_id = sr.id
-                    AND sn.model = $1
-                    AND sn.prompt_version = $2
-              )
-            ORDER BY sr.scraped_at ASC
-            LIMIT $3
-        """, model, prompt_version, batch_size)
+            LEFT JOIN sentiment_failures sf
+                   ON sf.scrape_result_id = sr.id AND sf.model = $1 AND sf.prompt_version = $2
+            WHERE {UNCLASSIFIED_WHERE}
+              AND {COOLDOWN_OK}
+            ORDER BY COALESCE(sf.attempts, 0), sr.scraped_at DESC
+            LIMIT $4
+        """, model, prompt_version, max_attempts, batch_size)
         return [dict(r) for r in rows]
 
 
-async def insert_sentiment_run(
+class ChunkRow(Protocol):
+    @property
+    def chunk_index(self) -> int: ...
+    @property
+    def label(self) -> str: ...
+    @property
+    def score(self) -> float: ...
+    @property
+    def rationale(self) -> str: ...
+    @property
+    def partisan_quote(self) -> str | None: ...
+
+
+async def insert_sentiment_batch(
     pool: asyncpg.Pool,
     scrape_result_id: int,
     model: str,
     prompt_version: str,
-    chunk_index: int,
-    label: str,
-    score: float,
-    rationale: str,
-    partisan_quote: str | None,
-    label_override: bool = False,
-) -> bool:
+    chunks: Sequence[ChunkRow],
+) -> int:
+    n = len(chunks)
     async with pool.acquire() as conn:
-        result = await conn.execute("""
-            INSERT INTO sentiment_runs
-                (scrape_result_id, model, prompt_version, chunk_index, label, score,
-                 rationale, partisan_quote, label_override)
-            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
-            ON CONFLICT (scrape_result_id, model, prompt_version, chunk_index) DO NOTHING
-        """, scrape_result_id, model, prompt_version, chunk_index, label, score,
-            rationale, partisan_quote, label_override)
-        return result.split()[-1] == '1'
+        async with conn.transaction():
+            # ON CONFLICT DO NOTHING keeps a duplicate POST (retry after a lost response) idempotent.
+            inserted = await conn.fetch("""
+                INSERT INTO sentiment_runs
+                    (scrape_result_id, model, prompt_version, chunk_index, chunk_count,
+                     label, score, rationale, partisan_quote)
+                SELECT $1, $2, $3, t.chunk_index, $4, t.label, t.score, t.rationale, t.partisan_quote
+                FROM unnest($5::int[], $6::text[], $7::float8[], $8::text[], $9::text[])
+                     AS t(chunk_index, label, score, rationale, partisan_quote)
+                ON CONFLICT (scrape_result_id, model, prompt_version, chunk_index) DO NOTHING
+                RETURNING id
+            """, scrape_result_id, model, prompt_version, n,
+                [c.chunk_index for c in chunks], [c.label for c in chunks],
+                [c.score for c in chunks], [c.rationale for c in chunks],
+                [c.partisan_quote for c in chunks])
+            await conn.execute("""
+                DELETE FROM sentiment_failures
+                WHERE scrape_result_id = $1 AND model = $2 AND prompt_version = $3
+            """, scrape_result_id, model, prompt_version)
+            return len(inserted)
+
+
+async def record_sentiment_failure(
+    pool: asyncpg.Pool,
+    scrape_result_id: int,
+    model: str,
+    prompt_version: str,
+    error: str,
+):
+    async with pool.acquire() as conn:
+        await conn.execute("""
+            INSERT INTO sentiment_failures
+                (scrape_result_id, model, prompt_version, attempts, last_error, last_attempt_at)
+            VALUES ($1, $2, $3, 1, $4, now())
+            ON CONFLICT (scrape_result_id, model, prompt_version) DO UPDATE
+               SET attempts = sentiment_failures.attempts + 1,
+                   last_error = EXCLUDED.last_error,
+                   last_attempt_at = now()
+        """, scrape_result_id, model, prompt_version, error)
+
+
+ATTEMPTS_CTE = """
+    attempts AS (
+        SELECT cycle_started_at, url_id, scraped_by, true AS ok
+          FROM scrape_observations WHERE cycle_started_at IS NOT NULL
+        UNION ALL
+        SELECT cycle_started_at, url_id, scraped_by, false AS ok
+          FROM scrape_results WHERE text_hash IS NULL AND cycle_started_at IS NOT NULL
+    )"""
 
 
 async def get_status(
     pool: asyncpg.Pool,
     cycle_started_at: datetime | None = None,
     max_scrape_attempts: int = 3,
+    sentiment_model: str = "google/gemma-4-31b-it",
+    sentiment_prompt_version: str = "v1",
+    max_sentiment_attempts: int = 5,
 ) -> dict:
     async with pool.acquire() as conn:
         in_progress = await conn.fetchval(
@@ -285,46 +333,39 @@ async def get_status(
 
         scrape_total = await conn.fetchval("SELECT COUNT(*) FROM scrape_results")
 
-        # This run: resolved URL-jobs for the current cycle (one row per url_id, success wins over error)
+        # Resolved URL-jobs (success wins over error) over every attempt: successful
+        # sightings from scrape_observations plus error rows from scrape_results.
         if cycle_started_at is not None:
-            this_run_row = await conn.fetchrow("""
-                WITH resolved AS (
-                    SELECT
-                        url_id,
-                        bool_or(text_hash IS NOT NULL) AS has_success
-                    FROM scrape_results
-                    WHERE cycle_started_at = $1
-                    GROUP BY url_id
+            this_run_row = await conn.fetchrow(f"""
+                WITH {ATTEMPTS_CTE},
+                resolved AS (
+                    SELECT url_id, bool_or(ok) AS has_success
+                    FROM attempts WHERE cycle_started_at = $1 GROUP BY url_id
                 )
                 SELECT
-                    COUNT(*)                                    AS total,
-                    COUNT(*) FILTER (WHERE has_success)         AS good,
-                    COUNT(*) FILTER (WHERE NOT has_success)     AS failed
+                    COUNT(*)                                AS total,
+                    COUNT(*) FILTER (WHERE has_success)     AS good,
+                    COUNT(*) FILTER (WHERE NOT has_success) AS failed
                 FROM resolved
             """, cycle_started_at)
             this_run = {
-                'total': this_run_row['total'],
-                'good':  this_run_row['good'],
+                'total':  this_run_row['total'],
+                'good':   this_run_row['good'],
                 'failed': this_run_row['failed'],
             }
         else:
             this_run = {'total': 0, 'good': 0, 'failed': 0}
 
-        # All time: resolved URL-jobs across all cycles (grouped by cycle + url_id)
-        all_time_row = await conn.fetchrow("""
-            WITH resolved AS (
-                SELECT
-                    cycle_started_at,
-                    url_id,
-                    bool_or(text_hash IS NOT NULL) AS has_success
-                FROM scrape_results
-                WHERE cycle_started_at IS NOT NULL
-                GROUP BY cycle_started_at, url_id
+        all_time_row = await conn.fetchrow(f"""
+            WITH {ATTEMPTS_CTE},
+            resolved AS (
+                SELECT cycle_started_at, url_id, bool_or(ok) AS has_success
+                FROM attempts GROUP BY cycle_started_at, url_id
             )
             SELECT
-                COUNT(*)                                    AS total,
-                COUNT(*) FILTER (WHERE has_success)         AS good,
-                COUNT(*) FILTER (WHERE NOT has_success)     AS failed
+                COUNT(*)                                AS total,
+                COUNT(*) FILTER (WHERE has_success)     AS good,
+                COUNT(*) FILTER (WHERE NOT has_success) AS failed
             FROM resolved
         """)
         all_time = {
@@ -335,18 +376,21 @@ async def get_status(
 
         sentiment_total = await conn.fetchval("SELECT COUNT(*) FROM sentiment_runs")
 
-        unclassified = await conn.fetchval("""
-            SELECT COUNT(*) FROM scrape_results sr
-            WHERE sr.status_code = 200
-              AND sr.word_count >= 50
-              AND NOT EXISTS (SELECT 1 FROM sentiment_runs sn WHERE sn.scrape_result_id = sr.id)
-        """)
+        # Same eligibility as get_unclassified_scrapes, for the configured model/prompt.
+        unclassified_row = await conn.fetchrow(f"""
+            SELECT COUNT(*) FILTER (WHERE {COOLDOWN_OK})     AS unclassified,
+                   COUNT(*) FILTER (WHERE NOT {COOLDOWN_OK}) AS failing
+            FROM scrape_results sr
+            LEFT JOIN sentiment_failures sf
+                   ON sf.scrape_result_id = sr.id AND sf.model = $1 AND sf.prompt_version = $2
+            WHERE {UNCLASSIFIED_WHERE}
+        """, sentiment_model, sentiment_prompt_version, max_sentiment_attempts)
 
-        by_worker_rows = await conn.fetch("""
-            SELECT scraped_by, COUNT(DISTINCT url_id) AS n
-            FROM scrape_results
-            WHERE scraped_by IS NOT NULL
-            GROUP BY scraped_by
+        # Jobs completed per worker = resolved (cycle, url) pairs this worker attempted.
+        by_worker_rows = await conn.fetch(f"""
+            WITH {ATTEMPTS_CTE}
+            SELECT scraped_by, COUNT(DISTINCT (cycle_started_at, url_id)) AS n
+            FROM attempts WHERE scraped_by IS NOT NULL GROUP BY scraped_by
         """)
         by_worker = {r['scraped_by']: r['n'] for r in by_worker_rows}
 
@@ -368,8 +412,9 @@ async def get_status(
             'scrape_results': {'total': scrape_total},
             'sentiment_runs': {
                 'total':        sentiment_total,
-                'unclassified': unclassified,
+                'unclassified': unclassified_row['unclassified'],
             },
+            'sentiment_failing': unclassified_row['failing'],
             'by_worker': by_worker,
             'last_scrape_at': last_scrape_at.isoformat() if last_scrape_at else None,
         }

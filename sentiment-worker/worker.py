@@ -7,7 +7,7 @@ import time
 import requests
 from dotenv import load_dotenv
 
-from llm import LLMClient, chunk_text
+from llm import LLMClient, LLMContentError, chunk_text
 
 load_dotenv()
 
@@ -62,10 +62,22 @@ def get_sentiment_work(model: str, prompt_version: str, batch_size: int) -> list
     return resp.json()
 
 
-def post_sentiment_result(payload: dict) -> dict:
-    resp = SESSION.post(f"{COORDINATOR_URL}/sentiment-result", json=payload, timeout=15)
+def post_sentiment_batch(payload: dict[str, object]) -> dict[str, object]:
+    resp = SESSION.post(f"{COORDINATOR_URL}/sentiment-result-batch", json=payload, timeout=30)
     resp.raise_for_status()
     return resp.json()
+
+
+def report_failure(scrape_result_id: int, model: str, prompt_version: str, error: str):
+    try:
+        SESSION.post(
+            f"{COORDINATOR_URL}/sentiment-failure",
+            json={"scrape_result_id": scrape_result_id, "model": model,
+                  "prompt_version": prompt_version, "error": error[:1000]},
+            timeout=10,
+        )
+    except Exception as e:
+        log.warning("POST /sentiment-failure failed scrape_result_id=%d: %s", scrape_result_id, e)
 
 
 def post_heartbeat(worker_id: str, url: str | None, action: str):
@@ -83,6 +95,52 @@ def post_heartbeat(worker_id: str, url: str | None, action: str):
 # Main
 # ---------------------------------------------------------------------------
 
+def process_item(item: dict[str, object], llm: LLMClient, model: str, prompt_version: str,
+                 chunk_chars: int) -> str:
+    """Classify every chunk, then store them in one POST. Returns
+    "ok" | "failed" (recorded against the item) | "system_error" (not the item's fault) | "post_error"."""
+    raw_id = item["scrape_result_id"]
+    scrape_result_id = raw_id if isinstance(raw_id, int) else int(str(raw_id))
+    text = item.get("text")
+    text = text if isinstance(text, str) else ""
+
+    chunks = chunk_text(text, chunk_chars=chunk_chars)
+    if not chunks:
+        report_failure(scrape_result_id, model, prompt_version, "empty text")
+        return "failed"
+    log.info("scrape_result_id=%d url=%s chunks=%d", scrape_result_id, item.get("url", ""), len(chunks))
+
+    try:
+        results = [llm.classify(c) for c in chunks]
+    except LLMContentError as e:
+        log.warning("scrape_result_id=%d unclassifiable: %s", scrape_result_id, e)
+        report_failure(scrape_result_id, model, prompt_version, str(e))
+        return "failed"
+    except Exception as e:
+        log.error("LLM unavailable (%s: %s) — abandoning batch, backing off", type(e).__name__, e)
+        return "system_error"
+
+    payload: dict[str, object] = {
+        "scrape_result_id": scrape_result_id,
+        "model":            model,
+        "prompt_version":   prompt_version,
+        "chunks": [
+            {"chunk_index": i, "label": r.label, "score": r.score,
+             "rationale": r.rationale, "partisan_quote": r.partisan_quote}
+            for i, r in enumerate(results)
+        ],
+    }
+    try:
+        resp = post_sentiment_batch(payload)
+    except Exception as e:
+        # Single transaction on the coordinator: nothing written, re-served next poll.
+        log.error("POST /sentiment-result-batch failed scrape_result_id=%d error=%s", scrape_result_id, e)
+        return "post_error"
+    log.info("scrape_result_id=%d labels=%s inserted=%s", scrape_result_id,
+             "".join("P" if r.label == "partisan" else "." for r in results), resp.get("inserted"))
+    return "ok"
+
+
 def main():
     if not COORDINATOR_URL:
         sys.exit("ERROR: COORDINATOR_URL env var is required")
@@ -93,7 +151,7 @@ def main():
 
     worker_id = os.environ.get("WORKER_ID", socket.gethostname())
 
-    model         = os.environ.get("LLM_MODEL", "anthropic/claude-haiku-4-5")
+    model         = os.environ.get("LLM_MODEL", "google/gemma-4-31b-it")
     prompt_version = os.environ.get("PROMPT_VERSION", "v1")
     batch_size    = int(os.environ.get("SENTIMENT_BATCH_SIZE", 20))
     chunk_chars   = int(os.environ.get("LLM_CHUNK_CHARS", 4000))
@@ -139,54 +197,11 @@ def main():
         log.info("Got batch of %d scrape result(s)", len(batch))
 
         for item in batch:
-            scrape_result_id = item["scrape_result_id"]
-            url              = item.get("url", "")
-            text             = item.get("text") or ""
-
-            post_heartbeat(worker_id, url, "analyzing")
-
-            if not text.strip():
-                log.warning("scrape_result_id=%d url=%s has empty text — skipping", scrape_result_id, url)
-                continue
-
-            chunks = chunk_text(text, chunk_chars=chunk_chars)
-            log.info("scrape_result_id=%d url=%s chunks=%d", scrape_result_id, url, len(chunks))
-
-            for chunk_index, chunk in enumerate(chunks):
-                try:
-                    result = llm.classify(chunk)
-                except Exception as e:
-                    log.error(
-                        "LLM classify failed scrape_result_id=%d chunk=%d — skipping, will retry next poll: %s",
-                        scrape_result_id, chunk_index, e,
-                    )
-                    break
-                log.info(
-                    "  chunk=%d label=%s score=%.2f",
-                    chunk_index, result.label, result.score,
-                )
-
-                payload = {
-                    "scrape_result_id": scrape_result_id,
-                    "model":            model,
-                    "prompt_version":   prompt_version,
-                    "chunk_index":      chunk_index,
-                    "label":            result.label,
-                    "score":            result.score,
-                    "rationale":        result.rationale,
-                    "partisan_quote":   result.partisan_quote,
-                    "label_override":   False,
-                }
-
-                try:
-                    resp = post_sentiment_result(payload)
-                    if not resp.get("inserted"):
-                        log.info("  chunk=%d already classified (ON CONFLICT DO NOTHING)", chunk_index)
-                except Exception as e:
-                    log.error(
-                        "POST /sentiment-result failed scrape_result_id=%d chunk=%d error=%s — skipping",
-                        scrape_result_id, chunk_index, e,
-                    )
+            post_heartbeat(worker_id, item.get("url") or None, "analyzing")
+            if process_item(item, llm, model, prompt_version, chunk_chars) == "system_error":
+                # Nothing was written for this item, so the batch is re-served on the next poll.
+                error_backoff.wait()
+                break
 
         post_heartbeat(worker_id, None, "waiting")
 

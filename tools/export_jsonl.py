@@ -9,44 +9,22 @@ import psycopg2.extras
 from dotenv import load_dotenv
 
 QUERY = """
-WITH chunk_agg AS (
-    SELECT
-        sn.scrape_result_id,
-        sn.model,
-        sn.prompt_version,
-        bool_or(sn.label = 'partisan')  AS is_partisan,
-        MAX(sn.score)                    AS max_score,
-        (ARRAY_AGG(sn.partisan_quote ORDER BY
-            (sn.label = 'partisan') DESC, sn.score DESC NULLS LAST))[1] AS partisan_quote,
-        (ARRAY_AGG(sn.rationale ORDER BY
-            (sn.label = 'partisan') DESC, sn.score DESC NULLS LAST))[1] AS rationale,
-        COUNT(*) AS chunk_count
-    FROM sentiment_runs sn
-    WHERE sn.model = %(model)s
-    GROUP BY sn.scrape_result_id, sn.model, sn.prompt_version
-)
 SELECT
-    u.url,
-    u.domain,
-    u.organization,
-    u.domain_type,
-    sr.scraped_at,
-    sr.status_code,
-    sr.title,
-    sr.text,
-    sr.word_count,
-    ca.model,
-    ca.prompt_version,
-    ca.chunk_count,
-    CASE WHEN ca.is_partisan THEN 'partisan' ELSE 'neutral' END AS label,
-    ca.max_score                AS score,
-    ca.rationale,
-    ca.partisan_quote
-FROM scrape_results sr
-JOIN urls u ON u.id = sr.url_id
-JOIN chunk_agg ca ON ca.scrape_result_id = sr.id
-WHERE sr.scraped_at BETWEEN %(from_dt)s AND %(to_dt)s
-ORDER BY u.url, sr.scraped_at
+    u.url, u.domain, u.organization, u.domain_type,
+    o.observed_at  AS scraped_at,
+    o.cycle_started_at,
+    sr.status_code, sr.title, sr.text, sr.word_count,
+    c.model, c.prompt_version, c.chunk_count,
+    CASE WHEN c.is_partisan THEN 'partisan' ELSE 'neutral' END AS label,
+    c.max_score AS score, c.rationale, c.partisan_quote
+FROM scrape_observations o
+JOIN scrape_results sr               ON sr.id = o.scrape_result_id
+JOIN urls u                          ON u.id = o.url_id
+JOIN v_complete_classifications c    ON c.scrape_result_id = sr.id AND c.model = %(model)s
+WHERE o.observed_at >= %(from_dt)s::date
+  AND o.observed_at <  %(to_dt)s::date + 1
+  AND (%(prompt_version)s::text IS NULL OR c.prompt_version = %(prompt_version)s::text)
+ORDER BY u.url, o.observed_at
 """
 
 
@@ -61,9 +39,10 @@ def load_env():
 
 def main():
     parser = argparse.ArgumentParser(description="Export scrape + sentiment data as JSONL")
-    parser.add_argument("--model", required=True, help="LLM model name (e.g. anthropic/claude-haiku-4-5)")
+    parser.add_argument("--model", required=True, help="LLM model name (e.g. google/gemma-4-31b-it)")
     parser.add_argument("--from", dest="from_dt", required=True, help="Start date inclusive (YYYY-MM-DD)")
     parser.add_argument("--to",   dest="to_dt",   required=True, help="End date inclusive (YYYY-MM-DD)")
+    parser.add_argument("--prompt-version", default=None, help="Only this prompt version (default: all)")
     parser.add_argument("--out",  default="-", help="Output file path (default: stdout)")
     args = parser.parse_args()
 
@@ -73,9 +52,10 @@ def main():
     try:
         with conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
             cur.execute(QUERY, {
-                "model":   args.model,
-                "from_dt": args.from_dt,
-                "to_dt":   f"{args.to_dt} 23:59:59",
+                "model":          args.model,
+                "from_dt":        args.from_dt,
+                "to_dt":          args.to_dt,
+                "prompt_version": args.prompt_version,
             })
             rows = cur.fetchall()
     finally:
@@ -86,8 +66,9 @@ def main():
         for row in rows:
             record = dict(row)
             # Convert datetime to ISO string for JSON serialisation
-            if record.get("scraped_at"):
-                record["scraped_at"] = record["scraped_at"].isoformat()
+            for key in ("scraped_at", "cycle_started_at"):
+                if record.get(key):
+                    record[key] = record[key].isoformat()
             # Nest sentiment under sentiment_llm key to match v1 format
             record["sentiment_llm"] = {
                 "label":          record.pop("label"),

@@ -3,21 +3,29 @@ import json
 import logging
 import os
 import signal
+import time
 from contextlib import asynccontextmanager
+from dataclasses import dataclass
 from datetime import datetime, timezone, timedelta
 from pathlib import Path
-
-_worker_locations: dict = json.loads(os.environ.get("WORKER_LOCATIONS", "{}"))
-_worker_state: dict = {}
-_schedule_hour: int = int(os.environ.get("SCHEDULE_HOUR", 13))
-MAX_SCRAPE_ATTEMPTS: int = int(os.environ.get("MAX_SCRAPE_ATTEMPTS", 3))
-_cycle_url_limit: int | None = int(os.environ.get("CYCLE_URL_LIMIT")) if os.environ.get("CYCLE_URL_LIMIT") else None
+from typing import Literal
 
 from fastapi import Depends, FastAPI, HTTPException, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel
+from pydantic import BaseModel, Field, field_validator
 
 import db
+
+_worker_locations: dict[str, dict[str, object]] = json.loads(os.environ.get("WORKER_LOCATIONS", "{}"))
+_schedule_hour: int = int(os.environ.get("SCHEDULE_HOUR", 13))
+MAX_SCRAPE_ATTEMPTS: int = int(os.environ.get("MAX_SCRAPE_ATTEMPTS", 3))
+_raw_cycle_limit = os.environ.get("CYCLE_URL_LIMIT")
+_cycle_url_limit: int | None = int(_raw_cycle_limit) if _raw_cycle_limit else None
+SENTIMENT_MODEL: str = os.environ.get("SENTIMENT_MODEL", "google/gemma-4-31b-it")
+SENTIMENT_PROMPT_VERSION: str = os.environ.get("SENTIMENT_PROMPT_VERSION", "v1")
+MAX_SENTIMENT_ATTEMPTS: int = int(os.environ.get("MAX_SENTIMENT_ATTEMPTS", 5))
+STATUS_CACHE_SECONDS: float = float(os.environ.get("STATUS_CACHE_SECONDS", 10))
+JOB_TIMEOUT_SECONDS: int = int(os.environ.get("JOB_TIMEOUT_SECONDS", 300))
 
 logging.basicConfig(
     level=logging.INFO,
@@ -26,16 +34,50 @@ logging.basicConfig(
 log = logging.getLogger("coordinator")
 
 KEYS_FILE = Path(os.environ.get("KEYS_FILE", "/app/keys.json"))
-api_keys: dict[str, str] = {}
+VALID_ROLES = {"admin", "scraper", "sentiment"}
 
 
-def reload_keys(*_):
+@dataclass(frozen=True)
+class Caller:
+    name: str
+    role: str
+
+
+@dataclass
+class WorkerState:
+    url: str | None
+    action: str
+    updated_at: datetime
+
+
+api_keys: dict[str, Caller] = {}
+_worker_state: dict[str, WorkerState] = {}
+
+
+def _normalize_entry(value: object) -> Caller | None:
+    if isinstance(value, str):
+        role = "admin" if value == "admin" else "sentiment" if value.startswith("sentiment") else "scraper"
+        log.warning("keys.json legacy entry for %r — inferred role=%s; migrate to {name, role}", value, role)
+        return Caller(name=value, role=role)
+    if isinstance(value, dict):
+        name, role = value.get("name"), value.get("role")
+        if isinstance(name, str) and name and role in VALID_ROLES:
+            return Caller(name=name, role=str(role))
+    log.error("keys.json: invalid entry %r — skipped", value)
+    return None
+
+
+def reload_keys(*_: object) -> None:
     global api_keys
-    if KEYS_FILE.exists():
-        api_keys = json.loads(KEYS_FILE.read_text())
-    else:
-        api_keys = {}
-    log.info("Keys reloaded: %d key(s)", len(api_keys))
+    raw: dict[str, object] = json.loads(KEYS_FILE.read_text()) if KEYS_FILE.exists() else {}
+    loaded: dict[str, Caller] = {}
+    for key, value in raw.items():
+        caller = _normalize_entry(value)
+        if caller is not None:
+            loaded[key] = caller
+    api_keys = loaded
+    log.info("Keys reloaded: %d key(s) %s", len(api_keys),
+             sorted(f"{c.name}:{c.role}" for c in api_keys.values()))
 
 
 signal.signal(signal.SIGHUP, reload_keys)
@@ -45,7 +87,7 @@ async def reclaim_loop():
     while True:
         await asyncio.sleep(60)
         try:
-            n = await db.reclaim_timed_out_jobs(app.state.pool)
+            n = await db.reclaim_timed_out_jobs(app.state.pool, JOB_TIMEOUT_SECONDS)
             if n:
                 log.warning("Deleted %d timed-out job(s)", n)
         except Exception:
@@ -57,6 +99,9 @@ async def lifespan(app: FastAPI):
     pool = await db.get_pool()
     app.state.pool = pool
     reload_keys()
+    # Invariant: JOB_TIMEOUT_SECONDS must exceed the scrapers' FETCH_TIMEOUT plus ~60s of overhead,
+    # or slow but legitimate fetches are reclaimed and their results 404.
+    log.info("Job reclaim window: %ds", JOB_TIMEOUT_SECONDS)
     try:
         state = await db.get_cycle_state(pool)
         app.state.cycle_started_at = state['cycle_started_at'] if state else None
@@ -79,12 +124,52 @@ app.add_middleware(
 )
 
 
-async def require_api_key(request: Request) -> str:
-    key = request.headers.get("X-API-Key", "")
-    name = api_keys.get(key)
-    if not name:
-        raise HTTPException(status_code=401, detail="Invalid or missing API key")
-    return name
+def require_role(*roles: str):
+    """Dependency: a known key whose role is in roles (admin is always allowed)."""
+    async def dep(request: Request) -> Caller:
+        caller = api_keys.get(request.headers.get("X-API-Key", ""))
+        if caller is None:
+            raise HTTPException(status_code=401, detail="Invalid or missing API key")
+        if caller.role != "admin" and caller.role not in roles:
+            raise HTTPException(status_code=403, detail=f"role '{caller.role}' may not call this endpoint")
+        return caller
+    return dep
+
+
+_status_cache: dict[str, float | dict[str, object] | None] = {"at": 0.0, "data": None}
+_status_lock = asyncio.Lock()
+
+
+def _cached() -> dict[str, object] | None:
+    data, at = _status_cache["data"], _status_cache["at"]
+    if isinstance(data, dict) and isinstance(at, float) and time.monotonic() - at < STATUS_CACHE_SECONDS:
+        return data
+    return None
+
+
+async def cached_status() -> dict[str, object]:
+    """At most one get_status query per STATUS_CACHE_SECONDS, however many callers."""
+    hit = _cached()
+    if hit is not None:
+        return hit
+    async with _status_lock:
+        hit = _cached()
+        if hit is not None:
+            return hit
+        data = await db.get_status(
+            app.state.pool,
+            cycle_started_at=app.state.cycle_started_at,
+            max_scrape_attempts=MAX_SCRAPE_ATTEMPTS,
+            sentiment_model=SENTIMENT_MODEL,
+            sentiment_prompt_version=SENTIMENT_PROMPT_VERSION,
+            max_sentiment_attempts=MAX_SENTIMENT_ATTEMPTS,
+        )
+        _status_cache.update(at=time.monotonic(), data=data)
+        return data
+
+
+def invalidate_status_cache() -> None:
+    _status_cache["at"] = 0.0
 
 
 def next_run_utc() -> str:
@@ -98,9 +183,16 @@ def next_run_utc() -> str:
 # ── request / response models ────────────────────────────────────────────────
 
 class HeartbeatPayload(BaseModel):
-    worker_id: str
-    url: str | None = None
-    action: str  # "scraping", "analyzing", "waiting"
+    worker_id: str | None = None  # ignored: identity is the key's name
+    url: str | None = Field(default=None, max_length=500)
+    action: Literal["scraping", "analyzing", "waiting"]
+
+    @field_validator("url")
+    @classmethod
+    def http_only(cls, v: str | None) -> str | None:
+        if v is not None and not v.startswith(("http://", "https://")):
+            raise ValueError("url must be http(s)")
+        return v
 
 
 class ScrapeResult(BaseModel):
@@ -112,18 +204,29 @@ class ScrapeResult(BaseModel):
     text_hash: str | None = None
     scraped_at: datetime
     error: str | None = None
+    warning: str | None = None
 
 
-class SentimentResult(BaseModel):
-    scrape_result_id: int
-    model: str
-    prompt_version: str
-    chunk_index: int = 0
-    label: str
+class ChunkResult(BaseModel):
+    chunk_index: int = Field(ge=0)
+    label: Literal["partisan", "neutral"]
     score: float
     rationale: str
     partisan_quote: str | None = None
-    label_override: bool = False
+
+
+class SentimentBatch(BaseModel):
+    scrape_result_id: int
+    model: str
+    prompt_version: str
+    chunks: list[ChunkResult] = Field(min_length=1)
+
+
+class SentimentFailure(BaseModel):
+    scrape_result_id: int
+    model: str
+    prompt_version: str
+    error: str = Field(max_length=1000)
 
 
 # ── endpoints ─────────────────────────────────────────────────────────────────
@@ -134,19 +237,15 @@ async def healthz():
 
 
 @app.get("/public/status")
-async def get_public_status():
-    status = await db.get_status(
-        app.state.pool,
-        cycle_started_at=app.state.cycle_started_at,
-        max_scrape_attempts=MAX_SCRAPE_ATTEMPTS,
-    )
-    by_worker = status["by_worker"]
+async def get_public_status(response: Response):
+    status = await cached_status()
+    raw_by_worker = status["by_worker"]
+    by_worker: dict[str, object] = raw_by_worker if isinstance(raw_by_worker, dict) else {}
 
-    all_worker_ids = set(by_worker.keys()) | set(_worker_state.keys())
+    now = datetime.now(timezone.utc)
     workers = []
-    for worker_id in all_worker_ids:
-        completed = by_worker.get(worker_id, 0)
-        entry = {"id": worker_id, "completed": completed}
+    for worker_id in sorted(set(by_worker.keys()) | set(_worker_state.keys())):
+        entry: dict[str, object] = {"id": worker_id, "completed": by_worker.get(worker_id, 0)}
 
         loc = _worker_locations.get(worker_id)
         if loc:
@@ -155,21 +254,16 @@ async def get_public_status():
             entry["label"] = loc.get("label", worker_id)
 
         state = _worker_state.get(worker_id)
-        if state:
-            age = (datetime.utcnow() - state["updated_at"]).total_seconds()
-            if age < 180:
-                entry["current_url"] = state["url"]
-                entry["action"] = state["action"]
-            else:
-                entry["current_url"] = None
-                entry["action"] = "waiting"
+        if state and (now - state.updated_at).total_seconds() < 180:
+            entry["current_url"] = state.url
+            entry["action"] = state.action
         else:
             entry["current_url"] = None
             entry["action"] = "waiting"
-
         workers.append(entry)
 
     cycle_started_at = app.state.cycle_started_at
+    response.headers["Cache-Control"] = f"public, max-age={int(STATUS_CACHE_SECONDS)}"
     return {
         "jobs": status["jobs"],
         "urls_awaiting": status["urls_awaiting"],
@@ -177,6 +271,7 @@ async def get_public_status():
         "all_time": status["all_time"],
         "scrape_results": status["scrape_results"],
         "sentiment_runs": status["sentiment_runs"],
+        "sentiment_failing": status["sentiment_failing"],
         "last_scrape_at": status["last_scrape_at"],
         "cycle_started_at": cycle_started_at.isoformat() if cycle_started_at else None,
         "next_run_at": next_run_utc(),
@@ -187,22 +282,19 @@ async def get_public_status():
 @app.post("/heartbeat")
 async def post_heartbeat(
     payload: HeartbeatPayload,
-    worker_name: str = Depends(require_api_key),
+    caller: Caller = Depends(require_role("scraper", "sentiment")),
 ):
-    _worker_state[payload.worker_id] = {
-        "url": payload.url,
-        "action": payload.action,
-        "updated_at": datetime.utcnow(),
-    }
-    log.info("worker=%s POST /heartbeat worker_id=%s action=%s", worker_name, payload.worker_id, payload.action)
+    _worker_state[caller.name] = WorkerState(url=payload.url, action=payload.action,
+                                             updated_at=datetime.now(timezone.utc))
+    log.info("worker=%s POST /heartbeat action=%s", caller.name, payload.action)
     return {"ok": True}
 
 
 @app.get("/work")
 async def get_work(
-    request: Request,
-    worker_name: str = Depends(require_api_key),
+    caller: Caller = Depends(require_role("scraper")),
 ):
+    worker_name = caller.name
     job = await db.claim_job(app.state.pool, worker_name, MAX_SCRAPE_ATTEMPTS)
     if job is None:
         log.info("worker=%s GET /work → 204", worker_name)
@@ -214,8 +306,9 @@ async def get_work(
 @app.post("/result")
 async def post_result(
     payload: ScrapeResult,
-    worker_name: str = Depends(require_api_key),
+    caller: Caller = Depends(require_role("scraper")),
 ):
+    worker_name = caller.name
     try:
         scrape_result_id = await db.complete_job(
             app.state.pool,
@@ -229,7 +322,11 @@ async def post_result(
             payload.scraped_at,
             worker_name=worker_name,
             cycle_started_at=app.state.cycle_started_at,
+            warning=payload.warning,
+            owner=None if caller.role == "admin" else caller.name,
         )
+    except db.JobOwnershipError as e:
+        raise HTTPException(status_code=403, detail=str(e))
     except ValueError as e:
         raise HTTPException(status_code=404, detail=str(e))
     log.info("worker=%s POST /result job_id=%d scrape_result_id=%s", worker_name, payload.job_id, scrape_result_id)
@@ -241,9 +338,11 @@ async def get_sentiment_work(
     model: str,
     prompt_version: str,
     batch_size: int = 20,
-    worker_name: str = Depends(require_api_key),
+    caller: Caller = Depends(require_role("sentiment")),
 ):
-    rows = await db.get_unclassified_scrapes(app.state.pool, model, prompt_version, batch_size)
+    worker_name = caller.name
+    rows = await db.get_unclassified_scrapes(app.state.pool, model, prompt_version, batch_size,
+                                            max_attempts=MAX_SENTIMENT_ATTEMPTS)
     if not rows:
         log.info("worker=%s GET /sentiment-work model=%s → 204", worker_name, model)
         return Response(status_code=204)
@@ -251,42 +350,46 @@ async def get_sentiment_work(
     return rows
 
 
-@app.post("/sentiment-result")
-async def post_sentiment_result(
-    payload: SentimentResult,
-    worker_name: str = Depends(require_api_key),
+@app.post("/sentiment-result-batch")
+async def post_sentiment_batch(
+    payload: SentimentBatch,
+    caller: Caller = Depends(require_role("sentiment")),
 ):
-    inserted = await db.insert_sentiment_run(
-        app.state.pool,
-        payload.scrape_result_id,
-        payload.model,
-        payload.prompt_version,
-        payload.chunk_index,
-        payload.label,
-        payload.score,
-        payload.rationale,
-        payload.partisan_quote,
-        payload.label_override,
-    )
-    log.info("worker=%s POST /sentiment-result scrape_result_id=%d inserted=%s", worker_name, payload.scrape_result_id, inserted)
+    worker_name = caller.name
+    idx = sorted(c.chunk_index for c in payload.chunks)
+    if idx != list(range(len(payload.chunks))):
+        raise HTTPException(status_code=422, detail="chunk_index values must be exactly 0..n-1")
+    inserted = await db.insert_sentiment_batch(
+        app.state.pool, payload.scrape_result_id, payload.model, payload.prompt_version, payload.chunks)
+    log.info("worker=%s POST /sentiment-result-batch scrape_result_id=%d chunks=%d inserted=%d",
+             worker_name, payload.scrape_result_id, len(payload.chunks), inserted)
     return {"ok": True, "inserted": inserted}
 
 
+@app.post("/sentiment-failure")
+async def post_sentiment_failure(
+    payload: SentimentFailure,
+    caller: Caller = Depends(require_role("sentiment")),
+):
+    worker_name = caller.name
+    await db.record_sentiment_failure(
+        app.state.pool, payload.scrape_result_id, payload.model, payload.prompt_version, payload.error)
+    log.warning("worker=%s POST /sentiment-failure scrape_result_id=%d error=%s",
+                worker_name, payload.scrape_result_id, payload.error[:200])
+    return {"ok": True}
+
+
 @app.get("/status")
-async def get_status(worker_name: str = Depends(require_api_key)):
-    status = await db.get_status(
-        app.state.pool,
-        cycle_started_at=app.state.cycle_started_at,
-        max_scrape_attempts=MAX_SCRAPE_ATTEMPTS,
-    )
-    log.info("worker=%s GET /status", worker_name)
+async def get_status(caller: Caller = Depends(require_role("scraper", "sentiment"))):
+    status = await cached_status()
+    log.info("worker=%s GET /status", caller.name)
     return status
 
 
 @app.post("/admin/reload-keys")
-async def admin_reload_keys(worker_name: str = Depends(require_api_key)):
+async def admin_reload_keys(caller: Caller = Depends(require_role())):
     reload_keys()
-    log.info("worker=%s POST /admin/reload-keys key_count=%d", worker_name, len(api_keys))
+    log.info("worker=%s POST /admin/reload-keys key_count=%d", caller.name, len(api_keys))
     return {"ok": True, "key_count": len(api_keys)}
 
 
@@ -294,13 +397,14 @@ async def admin_reload_keys(worker_name: str = Depends(require_api_key)):
 async def admin_start_cycle(
     limit: int | None = None,
     started_by: str = "manual",
-    worker_name: str = Depends(require_api_key),
+    caller: Caller = Depends(require_role()),
 ):
     effective_limit = limit if limit is not None else _cycle_url_limit
     count, cycle_started_at = await db.start_cycle(
         app.state.pool, limit=effective_limit, started_by=started_by
     )
     app.state.cycle_started_at = cycle_started_at
+    invalidate_status_cache()
     log.info("worker=%s POST /admin/start-cycle urls_activated=%d limit=%s started_by=%s",
-             worker_name, count, effective_limit, started_by)
+             caller.name, count, effective_limit, started_by)
     return {"ok": True, "urls_activated": count}
