@@ -1,4 +1,6 @@
 # Sentimentor v2 — Deep System Research
+
+> **Dec 2026 corrections** (see bugfixes-updates-dec.md §7.8): `keys.json` stores raw tokens, not SHA-256 hashes, so treat the file as a secret. Compose did not pass `SCHEDULE_HOUR=13` to both services; that is fixed in §6.1.
 *May 9, 2026*
 
 ---

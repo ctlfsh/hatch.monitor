@@ -107,6 +107,11 @@ DATABASE_URL=postgresql://sentimentor:changeme@localhost:5432/sentimentor
 ```
 This tells the `tools/` scripts how to connect to the database directly. Change `changeme` here to match `POSTGRES_PASSWORD`. The rest stays as-is for local deployment.
 
+```
+COORDINATOR_BIND=100.99.91.99
+```
+The host address the coordinator's port 8000 is published on. It defaults to `127.0.0.1` (this machine only). On nalu01, set it to the Tailscale IP so epee01's `/api/status` proxy can reach the coordinator.
+
 The remaining variables (API keys for workers and LLM config) will be filled in during Steps 3 and 5.
 
 ---
@@ -118,18 +123,19 @@ Every worker authenticates to the coordinator with a unique API key. You generat
 Run the tools container once to generate each key:
 
 ```bash
-docker compose --profile tools run --rm tools python tools/generate_key.py scraper-1
-docker compose --profile tools run --rm tools python tools/generate_key.py scraper-2
-docker compose --profile tools run --rm tools python tools/generate_key.py sentiment
-docker compose --profile tools run --rm tools python tools/generate_key.py admin
+docker compose --profile tools run --rm tools python tools/generate_key.py scraper-1 scraper
+docker compose --profile tools run --rm tools python tools/generate_key.py scraper-2 scraper
+docker compose --profile tools run --rm tools python tools/generate_key.py sentiment-1 sentiment
+docker compose --profile tools run --rm tools python tools/generate_key.py admin admin
 ```
 
 Each command prints output like:
 ```
-Key for 'scraper-1':
+Key for 'scraper-1' (scraper):
 a3f8c2d1e4b5...
 
-Add to keys.json: "a3f8c2d1e4b5...": "scraper-1"
+Add to coordinator/keys.json:
+  "a3f8c2d1e4b5...": {"name": "scraper-1", "role": "scraper"}
 ```
 
 **Important:** On the first run, Docker will build the tools image. This takes a minute. Subsequent runs are instant. The tools container starts on its own — it does not start postgres or any other service.
@@ -141,7 +147,7 @@ Open `.env` and fill in the four keys you just generated:
 ```
 SCRAPER_KEY_1=<key you generated for scraper-1>
 SCRAPER_KEY_2=<key you generated for scraper-2>
-SENTIMENT_KEY=<key you generated for sentiment>
+SENTIMENT_KEY=<key you generated for sentiment-1>
 ADMIN_KEY=<key you generated for admin>
 ```
 
@@ -151,7 +157,7 @@ The admin key is not used by any worker container. It's for calling the coordina
 
 The coordinator reads API keys from this file — not from `.env`. They're kept separate so you can add keys for new workers later by editing this file and sending a SIGHUP, without restarting the coordinator or dropping the API. The `.env` copies are just for your reference and for passing each key to its worker container.
 
-Create the file with the keys for all four workers. The format is a JSON object: key string → worker name.
+Create the file with the keys for all four workers. The format is a JSON object: key string → `{name, role}`. The role limits what the key may call: `scraper` (`/work`, `/result`), `sentiment` (`/sentiment-*`), `admin` (everything, including `/admin/*`). The name is also the worker's identity on the public status map, so it must match `WORKER_LOCATIONS`. The old `"key": "name"` format still loads with an inferred role and a warning in the coordinator log.
 
 ```bash
 vim coordinator/keys.json
@@ -161,10 +167,10 @@ Paste in content like this (use your actual generated keys):
 
 ```json
 {
-  "a3f8c2d1e4b5...": "scraper-1",
-  "b9e7f1c0d2a4...": "scraper-2",
-  "c1d2e3f4a5b6...": "sentiment",
-  "d4e5f6a7b8c9...": "admin"
+  "a3f8c2d1e4b5...": {"name": "scraper-1",   "role": "scraper"},
+  "b9e7f1c0d2a4...": {"name": "scraper-2",   "role": "scraper"},
+  "c1d2e3f4a5b6...": {"name": "sentiment-1", "role": "sentiment"},
+  "d4e5f6a7b8c9...": {"name": "admin",       "role": "admin"}
 }
 ```
 
@@ -300,11 +306,16 @@ Replace `<your-admin-key>` with the admin key you generated in Step 3. You shoul
 Example response:
 ```json
 {
-  "jobs": {"pending": 0, "in_progress": 0, "completed": 0, "failed": 0},
-  "urls": {"total": 1193, "active": 1193},
+  "jobs": {"in_progress": 0},
+  "urls": {"total": 1173, "active": 1173},
+  "urls_awaiting": 0,
+  "this_run": {"total": 0, "good": 0, "failed": 0},
+  "all_time": {"total": 0, "good": 0, "failed": 0},
   "scrape_results": {"total": 0},
   "sentiment_runs": {"total": 0, "unclassified": 0},
-  "by_worker": {}
+  "sentiment_failing": 0,
+  "by_worker": {},
+  "last_scrape_at": null
 }
 ```
 
@@ -355,7 +366,7 @@ It will log `No work available` at first — that's normal. The sentiment worker
 curl -H "X-API-Key: <your-admin-key>" http://localhost:8000/status
 ```
 
-Watch `jobs.completed` grow over time. `sentiment_runs.unclassified` is how many scrape results the sentiment worker still has to process.
+During a cycle, `urls_awaiting` counts down to 0 and `this_run.good` / `this_run.failed` grow (one per URL: a URL that succeeds on a retry counts as good). `sentiment_runs.unclassified` is how many scrape results the sentiment worker still has to process for the configured model; `sentiment_failing` is how many are waiting out a failure cooldown. Results are cached for `STATUS_CACHE_SECONDS` (10 s).
 
 ### Follow all logs at once
 ```bash
@@ -428,10 +439,10 @@ Only do this if you want to start completely fresh.
 docker compose --profile tools run --rm tools python tools/sync_urls.py
 ```
 
-The sync is safe to run at any time while the system is running. It uses `ON CONFLICT DO NOTHING` for URLs, so existing records are not overwritten. Domains are upserted (updated if changed, inserted if new).
+The sync is safe to run at any time while the system is running. Domains are upserted (updated if changed, inserted if new). Existing URLs get their `organization` and `domain_type` refreshed from CISA, but `active` is never touched, so URLs you deactivated by hand stay deactivated.
 
 ### Add a new API key without restarting the coordinator
-1. Generate the key: `docker compose --profile tools run --rm tools python tools/generate_key.py <name>`
+1. Generate the key: `docker compose --profile tools run --rm tools python tools/generate_key.py <name> <role>`
 2. Add it to `coordinator/keys.json`
 3. Reload the keys — either via SIGHUP (instant, no HTTP needed):
    ```bash
@@ -444,25 +455,27 @@ The sync is safe to run at any time while the system is running. It uses `ON CON
 
 The SIGHUP approach works because the coordinator registers a `signal.signal(SIGHUP, reload_keys)` handler at startup — PID 1 inside the container is the uvicorn process. The file is re-read immediately with no downtime.
 
-### Re-run all jobs (daily scrape)
-The workers stop when all jobs are completed. To kick off a new round of scraping, reset all completed jobs back to pending:
+### Start a scrape cycle by hand
+The scheduler starts one cycle a day at `SCHEDULE_HOUR` UTC (and catches up after downtime). To start one now:
 ```bash
-docker exec -i sentimentor-v2-postgres-1 psql -U sentimentor -d sentimentor -c "UPDATE jobs SET status='pending', claimed_at=NULL, completed_at=NULL, claimed_by=NULL WHERE status='completed';"
+curl -X POST -H "X-API-Key: <admin-key>" "http://localhost:8000/admin/start-cycle?started_by=manual"
 ```
-The workers will pick up work automatically within a few seconds. Each run inserts new rows into `scrape_results`, so historical data is preserved.
+Add `&limit=N` to activate only N URLs. Watch progress with `curl -s localhost:8000/public/status`: `urls_awaiting` counts down to 0 as the cycle finishes. Each URL gets up to `MAX_SCRAPE_ATTEMPTS` tries per cycle; jobs stuck longer than `JOB_TIMEOUT_SECONDS` are reclaimed automatically.
 
-### Reset failed jobs
-If scraper workers crash mid-job, those jobs are automatically reclaimed after 5 minutes. But if you have jobs stuck in a `failed` state, reset them:
+### Sentiment failures
+Each scrape is classified all-or-nothing: either every chunk is stored or nothing is. Provider outages (auth, 5xx, network) are retried with backoff and never blamed on a scrape. A scrape whose text can't be classified (HTTP 400, unparseable replies) is recorded in `sentiment_failures`, retried up to `MAX_SENTIMENT_ATTEMPTS` times, then retried again 24 h after its last attempt. `sentiment_failing` in `/public/status` counts the ones waiting out that cooldown. To see why:
 ```bash
-curl -X POST -H "X-API-Key: <admin-key>" http://localhost:8000/admin/reset-failed
+docker exec -it sentimentor-v2-postgres-1 psql -U sentimentor -d sentimentor -c "SELECT scrape_result_id, attempts, last_error FROM sentiment_failures ORDER BY last_attempt_at DESC LIMIT 20;"
 ```
+To retry them all now (e.g. after fixing `LLM_MODEL`): `DELETE FROM sentiment_failures;`
 
-### Clear bad sentiment results
-If the sentiment worker logged LLM errors (API key wrong, model unavailable, etc.), those scrape results may have been written with `label=unknown` and won't be retried automatically. After fixing the underlying issue (e.g. correcting `LLM_MODEL` in `.env` and restarting the worker), delete the bad runs so they get reclassified:
+### Repair legacy sentiment rows (once, when upgrading past migration 003)
+Migration 004 refuses to run while old `sentiment_runs` rows lack `chunk_count`. Backfill complete sets and delete incomplete ones (they are reclassified automatically), then migrate again:
 ```bash
-docker exec -it sentimentor-v2-postgres-1 psql -U sentimentor -d sentimentor -c "DELETE FROM sentiment_runs WHERE label = 'unknown';"
+docker compose --profile tools run --rm tools python tools/repair_sentiment.py --dry-run
+docker compose --profile tools run --rm tools python tools/repair_sentiment.py
+docker compose --profile tools run --rm tools python tools/migrate.py
 ```
-The sentiment worker will pick them up on its next poll.
 
 ### Run the gap report
 Shows which CISA domains are missing from your database and which DB domains are no longer in the CISA registry:
@@ -529,9 +542,9 @@ ValueError: invalid literal for int() with base 10: '3000   # ms to wait...'
 Keep `.env` values clean with no trailing `#` comments. Comments go on their own line above the value.
 
 ### `mv_latest_sentiment` returns 0 rows
-The materialized view only reflects data from when it was last refreshed. It does not update automatically. Refresh it before querying:
+The materialized views only reflect data from when they were last refreshed. The scheduler refreshes both at the start of each daily run. To refresh them now:
 ```bash
-docker exec -it sentimentor-v2-postgres-1 psql -U sentimentor -d sentimentor -c "REFRESH MATERIALIZED VIEW mv_latest_sentiment;"
+docker compose run --rm scheduler python tools/refresh_views.py
 ```
 
 ---

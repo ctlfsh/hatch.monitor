@@ -1,5 +1,7 @@
 # Sentimentor v2 — Daily Automation
 
+> **Superseded in part:** `/admin/reset-completed` and `SCHEDULER_TEST_LIMIT` no longer exist. See `bugfix-pending.md` (cycles, `CYCLE_URL_LIMIT`) and bugfixes-updates-dec.md §6 (catch-up scheduler, alerts).
+
 This document covers automating the daily scrape cycle and URL sync. Backups are handled separately — see `feature-backups.md` for that setup. Both must be in place before automation is fully operational.
 
 ---
