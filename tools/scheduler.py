@@ -1,48 +1,56 @@
 import os
-import sys
 import subprocess
+import sys
 import time
 from datetime import datetime, timedelta, timezone
 
 import requests
 
-SCHEDULE_HOUR = int(os.environ.get("SCHEDULE_HOUR", "3"))
+SCHEDULE_HOUR = int(os.environ.get("SCHEDULE_HOUR", "13"))
 SCHEDULE_INTERVAL_HOURS = os.environ.get("SCHEDULE_INTERVAL_HOURS")
 CYCLE_URL_LIMIT = os.environ.get("CYCLE_URL_LIMIT")
 COORDINATOR_URL = os.environ["COORDINATOR_URL"]
 ADMIN_KEY = os.environ["ADMIN_KEY"]
+ALERT_WEBHOOK_URL = os.environ.get("ALERT_WEBHOOK_URL")
+HEALTHCHECK_PING_URL = os.environ.get("HEALTHCHECK_PING_URL")
+ALERT_FAILED_PCT = float(os.environ.get("ALERT_FAILED_PCT", 15))
+ALERT_UNCLASSIFIED = int(os.environ.get("ALERT_UNCLASSIFIED", 200))
+CHECK_EVERY_SECONDS = int(os.environ.get("SCHEDULER_CHECK_SECONDS", 300))
 
 
-def log(msg):
+def log(msg: str) -> None:
     print(f"{datetime.now(timezone.utc).isoformat()} {msg}", flush=True)
 
 
-def seconds_until_next_run():
-    if SCHEDULE_INTERVAL_HOURS:
-        return float(SCHEDULE_INTERVAL_HOURS) * 3600
-    now = datetime.now(timezone.utc)
-    target = now.replace(hour=SCHEDULE_HOUR, minute=0, second=0, microsecond=0)
-    if now >= target:
-        target += timedelta(days=1)
-    return (target - now).total_seconds()
+def notify(msg: str) -> None:
+    """Log, and POST plain text to ALERT_WEBHOOK_URL (ntfy-compatible) when set. Counts only."""
+    log(f"NOTIFY: {msg}")
+    if ALERT_WEBHOOK_URL:
+        try:
+            requests.post(ALERT_WEBHOOK_URL, data=msg.encode(), timeout=10)
+        except Exception as e:
+            log(f"notify failed: {e}")
 
 
-def run_sync_urls():
-    log("Running sync_urls.py ...")
-    cmd = [sys.executable, "tools/sync_urls.py"]
-    result = subprocess.run(cmd, capture_output=True, text=True)
-    for line in result.stdout.splitlines():
-        log(f"  [sync_urls] {line}")
-    for line in result.stderr.splitlines():
-        log(f"  [sync_urls] STDERR: {line}")
-    if result.returncode != 0:
-        log(f"  [sync_urls] FAILED (exit {result.returncode})")
+def run_step(name: str, cmd: list[str]) -> bool:
+    log(f"Running {name} ...")
+    try:
+        result = subprocess.run(cmd, capture_output=True, text=True)
+    except Exception as e:
+        notify(f"sentimentor: {name} could not start: {e}")
         return False
-    log("sync_urls.py complete.")
+    for line in result.stdout.splitlines():
+        log(f"  [{name}] {line}")
+    for line in result.stderr.splitlines():
+        log(f"  [{name}] STDERR: {line}")
+    if result.returncode != 0:
+        notify(f"sentimentor: {name} failed (exit {result.returncode})")
+        return False
+    log(f"{name} complete.")
     return True
 
 
-def start_cycle():
+def start_cycle() -> None:
     log("Starting new scrape cycle ...")
     params = {"started_by": "scheduler"}
     if CYCLE_URL_LIMIT:
@@ -54,37 +62,86 @@ def start_cycle():
         timeout=30,
     )
     resp.raise_for_status()
-    data = resp.json()
-    log(f"Cycle started: {data['urls_activated']} URL(s) activated.")
+    log(f"Cycle started: {resp.json()['urls_activated']} URL(s) activated.")
 
 
-def main():
+def previous_cycle_summary() -> dict[str, dict[str, int]] | None:
+    try:
+        resp = requests.get(f"{COORDINATOR_URL}/status", headers={"X-API-Key": ADMIN_KEY}, timeout=30)
+        resp.raise_for_status()
+        data = resp.json()
+        return {"this_run": data["this_run"], "sentiment_runs": data["sentiment_runs"]}
+    except Exception as e:
+        log(f"could not read previous cycle summary: {e}")
+        return None
+
+
+def summary_message(prev: dict[str, dict[str, int]]) -> str:
+    t, s = prev["this_run"], prev["sentiment_runs"]
+    pct_failed = 100 * t["failed"] / max(t["total"], 1)
+    msg = (f"sentimentor daily: last cycle {t['good']}/{t['total']} ok, {t['failed']} failed "
+           f"({pct_failed:.0f}%), unclassified={s['unclassified']}")
+    if pct_failed > ALERT_FAILED_PCT or s["unclassified"] > ALERT_UNCLASSIFIED:
+        msg = "⚠ " + msg
+    return msg
+
+
+def daily_run() -> None:
+    ok = run_step("refresh_views", [sys.executable, "tools/refresh_views.py"])
+    prev = previous_cycle_summary()
+    ok = run_step("sync_urls", [sys.executable, "tools/sync_urls.py"]) and ok
+    try:
+        start_cycle()
+    except Exception as e:
+        ok = False
+        notify(f"sentimentor: start_cycle failed: {e}")
+    if prev:
+        notify(summary_message(prev))
+    if ok and HEALTHCHECK_PING_URL:
+        try:
+            requests.get(HEALTHCHECK_PING_URL, timeout=10)
+        except Exception as e:
+            log(f"healthcheck ping failed: {e}")
+    log("=== Daily run complete ===")
+
+
+def most_recent_target(now: datetime) -> datetime:
+    t = now.replace(hour=SCHEDULE_HOUR, minute=0, second=0, microsecond=0)
+    return t if now >= t else t - timedelta(days=1)
+
+
+def last_cycle_started() -> datetime | None:
+    resp = requests.get(f"{COORDINATOR_URL}/public/status", timeout=15)
+    resp.raise_for_status()
+    value = resp.json().get("cycle_started_at")
+    return datetime.fromisoformat(value) if value else None
+
+
+def main() -> None:
     if SCHEDULE_INTERVAL_HOURS:
         log(f"Scheduler started in TEST MODE. Interval: every {SCHEDULE_INTERVAL_HOURS}h. "
             f"URL limit: {CYCLE_URL_LIMIT or 'all'}.")
-    else:
-        log(f"Scheduler started. Will run daily at {SCHEDULE_HOUR:02d}:00 UTC.")
+        while True:
+            time.sleep(float(SCHEDULE_INTERVAL_HOURS) * 3600)
+            log("=== Test-interval run starting ===")
+            daily_run()
 
+    log(f"Scheduler started. Daily at {SCHEDULE_HOUR:02d}:00 UTC; checking every {CHECK_EVERY_SECONDS}s "
+        "and catching up if the last scheduled run was missed.")
     while True:
-        wait = seconds_until_next_run()
-        log(f"Next run in {wait / 3600:.1f} hours.")
-        time.sleep(wait)
-
-        log("=== Daily run starting ===")
+        now = datetime.now(timezone.utc)
+        target = most_recent_target(now)
         try:
-            run_sync_urls()
+            last = last_cycle_started()
         except Exception as e:
-            log(f"sync_urls.py raised an exception: {e}")
-
-        try:
-            start_cycle()
-        except Exception as e:
-            log(f"start_cycle raised an exception: {e}")
-
-        log("=== Daily run complete ===")
-
-        # sleep 60s before recalculating to avoid re-triggering immediately
-        time.sleep(60)
+            log(f"coordinator unreachable ({e}); retrying in {CHECK_EVERY_SECONDS}s")
+            time.sleep(CHECK_EVERY_SECONDS)
+            continue
+        if last is None or last < target:
+            late = (now - target).total_seconds() / 60
+            log(f"=== Daily run starting (scheduled {target.isoformat()}, {late:.0f} min late) ===")
+            daily_run()
+        time.sleep(CHECK_EVERY_SECONDS)
 
 
 if __name__ == "__main__":
