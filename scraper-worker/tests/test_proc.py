@@ -23,6 +23,8 @@ def test_no_result():
 def test_classify():
     assert classify_outcome("boom", None, 0, False) == ("boom", None)
     assert classify_outcome(None, 404, 120, False) == ("HTTP 404", None)
+    assert classify_outcome(None, 403, 15, False) == ("blocked: HTTP 403", None)
+    assert classify_outcome(None, 429, 0, False) == ("blocked: HTTP 429", None)
     error, _ = classify_outcome(None, 200, 0, False)
     assert error is not None and error.startswith("empty page")
     assert classify_outcome(None, None, 300, True) == (None, "load event timed out; content may be partial")
