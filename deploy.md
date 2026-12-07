@@ -112,6 +112,12 @@ COORDINATOR_BIND=100.99.91.99
 ```
 The host address the coordinator's port 8000 is published on. It defaults to `127.0.0.1` (this machine only). On nalu01, set it to the Tailscale IP so epee01's `/api/status` proxy can reach the coordinator.
 
+```
+HOST_UID=1000
+HOST_GID=1000
+```
+The user the `tools` and `scheduler` containers run as, so files they write into the repo are owned by you rather than root. Set them to the output of `id -u` and `id -g`.
+
 The remaining variables (API keys for workers and LLM config) will be filled in during Steps 3 and 5.
 
 ---

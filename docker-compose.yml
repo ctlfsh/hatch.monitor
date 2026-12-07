@@ -79,6 +79,7 @@ services:
     build: ./scraper-worker
     restart: unless-stopped
     init: true
+    shm_size: "2gb"
     depends_on:
       coordinator:
         condition: service_started
@@ -100,6 +101,7 @@ services:
     build: ./scraper-worker
     restart: unless-stopped
     init: true
+    shm_size: "2gb"
     depends_on:
       coordinator:
         condition: service_started
@@ -120,9 +122,12 @@ services:
   tools:
     build: ./tools
     profiles: ["tools"]
+    user: "${HOST_UID:-1000}:${HOST_GID:-1000}"
     environment:
       DATABASE_URL: postgresql://sentimentor:${POSTGRES_PASSWORD}@postgres:5432/sentimentor
       LLM_CHUNK_CHARS: ${LLM_CHUNK_CHARS:-4000}
+      PYTHONDONTWRITEBYTECODE: "1"
+      HOME: /tmp
     volumes:
       - ./tools:/app/tools
       - ./db:/app/db:ro
@@ -151,6 +156,7 @@ services:
   scheduler:
     build: ./tools
     restart: unless-stopped
+    user: "${HOST_UID:-1000}:${HOST_GID:-1000}"
     depends_on:
       postgres:
         condition: service_healthy
@@ -169,6 +175,8 @@ services:
       ALERT_FAILED_PCT: ${ALERT_FAILED_PCT:-15}
       ALERT_UNCLASSIFIED: ${ALERT_UNCLASSIFIED:-200}
       SCHEDULER_CHECK_SECONDS: ${SCHEDULER_CHECK_SECONDS:-300}
+      PYTHONDONTWRITEBYTECODE: "1"
+      HOME: /tmp
     volumes:
       - ./tools:/app/tools
     working_dir: /app

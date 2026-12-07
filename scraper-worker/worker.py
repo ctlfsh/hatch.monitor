@@ -2,8 +2,10 @@ import hashlib
 import logging
 import os
 import random
+import shutil
 import socket
 import sys
+import tempfile
 import time
 from datetime import datetime, timezone
 
@@ -150,8 +152,9 @@ def compute_hash(text: str) -> str:
 # Subprocess isolation — Playwright crash or hang stays in the child, not the worker loop
 # ---------------------------------------------------------------------------
 
-def _fetch_worker(url, wait_ms, goto_timeout, headless, max_chars, engine, result_queue):
+def _fetch_worker(url, wait_ms, goto_timeout, headless, max_chars, engine, tmpdir, result_queue):
     os.setpgrp()
+    os.environ["TMPDIR"] = tmpdir
     logs: list[str] = []
     try:
         status, html, load_timed_out = fetch(url, wait_ms=wait_ms, goto_timeout=goto_timeout,
@@ -175,8 +178,13 @@ def run_fetch_subprocess(url: str, wait_ms: int, goto_timeout: int, headless: bo
                          max_chars: int, job_id: int | None = None,
                          engine: str = "chromium") -> tuple[dict[str, object], list[str]]:
     """Returns (result, logs). result has "error" on failure, else the child's payload."""
-    result, outcome, pid, elapsed = run_in_subprocess(
-        _fetch_worker, (url, wait_ms, goto_timeout, headless, max_chars, engine), timeout=fetch_timeout)
+    tmpdir = tempfile.mkdtemp(prefix="fetch-")
+    try:
+        result, outcome, pid, elapsed = run_in_subprocess(
+            _fetch_worker, (url, wait_ms, goto_timeout, headless, max_chars, engine, tmpdir),
+            timeout=fetch_timeout)
+    finally:
+        shutil.rmtree(tmpdir, ignore_errors=True)
     logs = [f"SUBPROCESS START job_id={job_id} url={url} pid={pid}"]
     if outcome == "timeout" or result is None:
         if outcome == "timeout":
@@ -206,6 +214,17 @@ class FetchAttempt:
         self.word_count = len(self.text.split())
         self.error = error
         self.warning = warning
+
+
+def sweep_stale_tmp() -> int:
+    """Remove browser profiles and fetch dirs left in /tmp by earlier runs of this container."""
+    root = tempfile.gettempdir()
+    removed = 0
+    for name in os.listdir(root):
+        if name.startswith(("fetch-", "playwright_", "playwright-artifacts-")):
+            shutil.rmtree(os.path.join(root, name), ignore_errors=True)
+            removed += 1
+    return removed
 
 
 def fetch_attempt(log: WorkerAdapter, url: str, job_id: int, wait_ms: int, goto_timeout: int,
@@ -306,6 +325,7 @@ def main():
     error_backoff = Backoff(base=5, cap=60)
 
     log.info("Starting. coordinator=%s worker_id=%s", COORDINATOR_URL, worker_id)
+    log.info("removed %d stale temp dirs", sweep_stale_tmp())
     log.info("config wait_ms=%d goto_timeout=%d fetch_timeout=%d headless=%s max_chars=%d",
              wait_ms, goto_timeout, fetch_timeout, headless, max_chars)
 
