@@ -71,7 +71,8 @@ def sync(rows, db_url, dry_run, run_start):
             with conn.cursor() as cur:
                 domains_upserted = 0
                 urls_inserted = 0
-                urls_existing = 0
+                urls_updated = 0
+                urls_unchanged = 0
 
                 for r in rows:
                     domain = r["Domain name"].strip().lower()
@@ -85,29 +86,44 @@ def sync(rows, db_url, dry_run, run_start):
                         INSERT INTO domains (domain, organization, city, state, domain_type, security_contact, first_seen_at, last_seen_at)
                         VALUES (%s, %s, %s, %s, %s, %s, now(), now())
                         ON CONFLICT (domain) DO UPDATE SET
-                            organization  = EXCLUDED.organization,
-                            domain_type   = EXCLUDED.domain_type,
-                            last_seen_at  = now()
+                            organization     = EXCLUDED.organization,
+                            city             = EXCLUDED.city,
+                            state            = EXCLUDED.state,
+                            domain_type      = EXCLUDED.domain_type,
+                            security_contact = EXCLUDED.security_contact,
+                            last_seen_at     = now()
                     """, (domain, organization, city, state, domain_type, security_contact))
                     domains_upserted += 1
 
+                    # Never touches `active`, so manual deactivations survive the daily sync.
                     cur.execute("""
                         INSERT INTO urls (domain, url, scrape_interval_hours, active, organization, domain_type)
                         VALUES (%s, %s, 24, true, %s, %s)
-                        ON CONFLICT (url) DO NOTHING
+                        ON CONFLICT (url) DO UPDATE SET
+                            organization = EXCLUDED.organization,
+                            domain_type  = EXCLUDED.domain_type,
+                            updated_at   = now()
+                        WHERE (urls.organization, urls.domain_type)
+                              IS DISTINCT FROM (EXCLUDED.organization, EXCLUDED.domain_type)
+                        RETURNING (xmax = 0) AS inserted
                     """, (domain, f"https://{domain}", organization, domain_type))
 
-                    if cur.rowcount == 1:
+                    outcome = cur.fetchone()
+                    if outcome is None:
+                        urls_unchanged += 1
+                    elif outcome[0]:
                         urls_inserted += 1
                     else:
-                        urls_existing += 1
+                        urls_updated += 1
 
                 cur.execute("SELECT COUNT(*) FROM domains WHERE last_seen_at < %s", (run_start,))
-                not_seen = cur.fetchone()[0]
+                not_seen_row = cur.fetchone()
+                not_seen = not_seen_row[0] if not_seen_row else 0
 
         print(f"Domains upserted:  {domains_upserted}")
         print(f"URLs inserted:     {urls_inserted}")
-        print(f"URLs already exist:{urls_existing}")
+        print(f"URLs updated:      {urls_updated}")
+        print(f"URLs unchanged:    {urls_unchanged}")
         if not_seen:
             print(f"WARNING: {not_seen} domain(s) not seen this run (last_seen_at < run start) — possible deregistrations")
         else:

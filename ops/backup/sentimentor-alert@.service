@@ -1,0 +1,7 @@
+[Unit]
+Description=Alert on failure of %i
+
+[Service]
+Type=oneshot
+EnvironmentFile=-/etc/sentimentor-backup.env
+ExecStart=/bin/sh -c '[ -n "$ALERT_WEBHOOK_URL" ] && curl -fsS -d "sentimentor: %i failed on %H" "$ALERT_WEBHOOK_URL" || true'

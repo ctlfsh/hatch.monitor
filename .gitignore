@@ -1,0 +1,15 @@
+.env
+coordinator/keys.json
+*.jsonl
+__pycache__/
+*.pyc
+.venv/
+# added Dec 2026
+.DS_Store
+.claude/settings.local.json
+output.txt
+failed_urls.txt
+*.sql.gz
+.pytest_cache/
+docker-compose.override.yml
+coordinator/keys.json.bak
