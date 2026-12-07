@@ -11,9 +11,8 @@ import requests
 from bs4 import BeautifulSoup
 from playwright.sync_api import sync_playwright, TimeoutError as PlaywrightTimeoutError
 from playwright.sync_api import Browser
-from playwright_stealth import stealth_sync
 
-from proc import classify_outcome, run_in_subprocess
+from proc import BLOCKED_STATUSES, classify_outcome, run_in_subprocess
 
 # ---------------------------------------------------------------------------
 # Module-level config — read with .get() so missing vars don't crash on import.
@@ -68,42 +67,34 @@ def _user_agent(browser: Browser) -> str:
 
 
 def fetch(url: str, wait_ms: int = 3000, goto_timeout: int = 30000, headless: bool = True,
-          logs: list[str] | None = None) -> tuple[int | None, str, bool]:
-    """Returns (status_or_None, html, load_timed_out). Raises NavigationError if the page never loaded."""
+          logs: list[str] | None = None, engine: str = "chromium") -> tuple[int | None, str, bool]:
+    """Returns (status_or_None, html, load_timed_out). Raises NavigationError if the page never loaded.
+
+    engine "chromium" runs Chromium's new headless mode (the old one is refused by Akamai-fronted
+    sites); "firefox" is the fallback for pages that still answer 401/403/429."""
     logs = logs if logs is not None else []
     log = logs.append
 
     with sync_playwright() as p:
-        browser = p.chromium.launch(
-            headless=headless,
-            args=[
-                "--disable-blink-features=AutomationControlled",
-                "--disable-dev-shm-usage",
-                "--no-sandbox",
-            ],
-        )
+        if engine == "firefox":
+            browser = p.firefox.launch(headless=headless)
+        else:
+            browser = p.chromium.launch(
+                headless=False,
+                args=[
+                    "--disable-blink-features=AutomationControlled",
+                    "--disable-dev-shm-usage",
+                    "--no-sandbox",
+                ] + (["--headless=new"] if headless else []),
+            )
         try:
             context = browser.new_context(
                 viewport={"width": 1920, "height": 1080},
-                user_agent=_user_agent(browser),
+                user_agent=_user_agent(browser) if engine != "firefox" else None,
                 locale="en-US",
                 timezone_id="America/New_York",
-                extra_http_headers={
-                    "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8",
-                    "Accept-Language": "en-US,en;q=0.9",
-                    "Accept-Encoding": "gzip, deflate, br",
-                    "DNT": "1",
-                    "Connection": "keep-alive",
-                    "Upgrade-Insecure-Requests": "1",
-                    "Sec-Fetch-Dest": "document",
-                    "Sec-Fetch-Mode": "navigate",
-                    "Sec-Fetch-Site": "none",
-                    "Sec-Fetch-User": "?1",
-                    "Cache-Control": "max-age=0",
-                },
             )
             page = context.new_page()
-            stealth_sync(page)
 
             response = None
             load_timed_out = False
@@ -112,7 +103,7 @@ def fetch(url: str, wait_ms: int = 3000, goto_timeout: int = 30000, headless: bo
             # content to networkidle, faster, and not subject to heuristic-based timeout
             # failures caused by analytics/beacon scripts keeping the network perpetually busy.
             t0 = time.time()
-            log(f"GOTO START url={url} strategy=load")
+            log(f"GOTO START url={url} engine={engine} strategy=load")
             try:
                 response = page.goto(url, wait_until="load", timeout=goto_timeout)
                 log(f"GOTO OK url={url} strategy=load status={response.status if response else '?'} elapsed={time.time()-t0:.1f}s")
@@ -159,12 +150,12 @@ def compute_hash(text: str) -> str:
 # Subprocess isolation — Playwright crash or hang stays in the child, not the worker loop
 # ---------------------------------------------------------------------------
 
-def _fetch_worker(url, wait_ms, goto_timeout, headless, max_chars, result_queue):
+def _fetch_worker(url, wait_ms, goto_timeout, headless, max_chars, engine, result_queue):
     os.setpgrp()
     logs: list[str] = []
     try:
         status, html, load_timed_out = fetch(url, wait_ms=wait_ms, goto_timeout=goto_timeout,
-                                             headless=headless, logs=logs)
+                                             headless=headless, logs=logs, engine=engine)
         title, text = extract_text(html)
         result_queue.put({
             "status": "ok",
@@ -181,10 +172,11 @@ def _fetch_worker(url, wait_ms, goto_timeout, headless, max_chars, result_queue)
 
 
 def run_fetch_subprocess(url: str, wait_ms: int, goto_timeout: int, headless: bool, fetch_timeout: int,
-                         max_chars: int, job_id: int | None = None) -> tuple[dict[str, object], list[str]]:
+                         max_chars: int, job_id: int | None = None,
+                         engine: str = "chromium") -> tuple[dict[str, object], list[str]]:
     """Returns (result, logs). result has "error" on failure, else the child's payload."""
     result, outcome, pid, elapsed = run_in_subprocess(
-        _fetch_worker, (url, wait_ms, goto_timeout, headless, max_chars), timeout=fetch_timeout)
+        _fetch_worker, (url, wait_ms, goto_timeout, headless, max_chars, engine), timeout=fetch_timeout)
     logs = [f"SUBPROCESS START job_id={job_id} url={url} pid={pid}"]
     if outcome == "timeout" or result is None:
         if outcome == "timeout":
@@ -200,6 +192,43 @@ def run_fetch_subprocess(url: str, wait_ms: int, goto_timeout: int, headless: bo
         return {"error": str(result.get("error"))}, logs
     logs.append(f"SUBPROCESS OK job_id={job_id} url={url} pid={pid} elapsed={elapsed}s")
     return result, logs
+
+
+class FetchAttempt:
+    def __init__(self, res: dict[str, object], error: str | None, warning: str | None):
+        self.res = res
+        raw_status = res.get("status_code")
+        self.status_code = raw_status if isinstance(raw_status, int) else None
+        raw_title = res.get("title")
+        self.title = raw_title if isinstance(raw_title, str) else None
+        raw_text = res.get("text")
+        self.text = raw_text if isinstance(raw_text, str) else ""
+        self.word_count = len(self.text.split())
+        self.error = error
+        self.warning = warning
+
+
+def fetch_attempt(log: WorkerAdapter, url: str, job_id: int, wait_ms: int, goto_timeout: int,
+                  headless: bool, fetch_timeout: int, max_chars: int, engine: str) -> FetchAttempt:
+    res, subprocess_logs = run_fetch_subprocess(
+        url,
+        wait_ms=wait_ms,
+        goto_timeout=goto_timeout,
+        headless=headless,
+        fetch_timeout=fetch_timeout,
+        max_chars=max_chars,
+        job_id=job_id,
+        engine=engine,
+    )
+    for line in subprocess_logs:
+        log.info("[subprocess] %s", line)
+    attempt = FetchAttempt(res, None, None)
+    fetch_error = res.get("error")
+    attempt.error, attempt.warning = classify_outcome(
+        str(fetch_error) if fetch_error else None, attempt.status_code, attempt.word_count,
+        res.get("load_timed_out") is True,
+    )
+    return attempt
 
 
 # ---------------------------------------------------------------------------
@@ -311,32 +340,17 @@ def main():
         # --- fetch ---
         post_heartbeat(worker_id, url, "scraping")
         fetch_start = time.time()
-        res, subprocess_logs = run_fetch_subprocess(
-            url,
-            wait_ms=wait_ms,
-            goto_timeout=goto_timeout,
-            headless=headless,
-            fetch_timeout=fetch_timeout,
-            max_chars=max_chars,
-            job_id=job_id,
-        )
+        attempt = fetch_attempt(log, url, job_id, wait_ms, goto_timeout, headless, fetch_timeout, max_chars, "chromium")
+        if attempt.status_code in BLOCKED_STATUSES:
+            log.info("job_id=%d url=%s got HTTP %d; retrying with firefox", job_id, url, attempt.status_code)
+            retry = fetch_attempt(log, url, job_id, wait_ms, goto_timeout, headless, fetch_timeout, max_chars, "firefox")
+            if retry.error is None:
+                attempt = retry
+                attempt.warning = "; ".join(w for w in (attempt.warning, "fetched with firefox after chromium was blocked") if w)
         fetch_elapsed = round(time.time() - fetch_start, 1)
-
-        for line in subprocess_logs:
-            log.info("[subprocess] %s", line)
-
-        fetch_error = res.get("error")
-        raw_status = res.get("status_code")
-        status_code = raw_status if isinstance(raw_status, int) else None
-        raw_title = res.get("title")
-        title = raw_title if isinstance(raw_title, str) else None
-        raw_text = res.get("text")
-        text = raw_text if isinstance(raw_text, str) else ""
-        word_count = len(text.split())
-        error, warning = classify_outcome(
-            str(fetch_error) if fetch_error else None, status_code, word_count,
-            res.get("load_timed_out") is True,
-        )
+        res, status_code, title, text, word_count = (
+            attempt.res, attempt.status_code, attempt.title, attempt.text, attempt.word_count)
+        error, warning = attempt.error, attempt.warning
         text_hash = compute_hash(text) if error is None else None
 
         log.info(
