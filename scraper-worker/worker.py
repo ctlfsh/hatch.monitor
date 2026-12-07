@@ -34,7 +34,8 @@ logging.basicConfig(
 
 class WorkerAdapter(logging.LoggerAdapter):
     def process(self, msg, kwargs):
-        return f"[{self.extra['worker_id']}] {msg}", kwargs
+        worker_id = self.extra.get("worker_id") if self.extra else None
+        return f"[{worker_id}] {msg}", kwargs
 
 
 # ---------------------------------------------------------------------------

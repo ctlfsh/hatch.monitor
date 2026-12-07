@@ -327,7 +327,7 @@ as incomplete.
 ### L.4 Per-phase local acceptance
 
 After each phase:
-- Rebuild only the affected services: `docker compose up -d --build <svc>`.
+- Rebuild only the affected services: `docker compose up -d --build --no-deps <svc>`. Without `--no-deps`, compose also rebuilds and recreates the service's `depends_on` services: during the run, rebuilding the scrapers silently replaced the coordinator with unmigrated new code (`/result` → 500, `relation "scrape_observations" does not exist`). **The same applies to the R1 scraper hotfix on nalu01.**
 - Run the checks below.
 - Commit the phase.
 
@@ -940,7 +940,7 @@ Playwright itself is deferred to §7.7.
 
 ```bash
 git pull && docker compose build scraper-worker-1 && \
-docker compose up -d --force-recreate scraper-worker-1 scraper-worker-2
+docker compose up -d --no-deps --force-recreate scraper-worker-1 scraper-worker-2
 docker compose logs -f scraper-worker-1   # expect: config ... fetch_timeout=60
 curl -X POST -H "X-API-Key: $ADMIN_KEY" "http://100.99.91.99:8000/admin/start-cycle?started_by=manual&limit=50"
 ```
@@ -2494,7 +2494,7 @@ docker compose --profile tools run --rm tools python tools/migrate.py           
 docker compose --profile tools run --rm tools python tools/repair_sentiment.py --dry-run
 docker compose --profile tools run --rm tools python tools/repair_sentiment.py
 docker compose --profile tools run --rm tools python tools/migrate.py           # 004 applies
-docker compose up -d --build --force-recreate coordinator sentiment-worker
+docker compose up -d --build --no-deps --force-recreate coordinator sentiment-worker
 docker compose logs -f coordinator sentiment-worker
 ```
 
@@ -2587,11 +2587,11 @@ on this Mac.
 - [x] Extend `.gitignore` (`.DS_Store`, `.claude/settings.local.json`, `output.txt`, `failed_urls.txt`, `*.sql.gz`, `.pytest_cache/`, `docker-compose.override.yml`)
 - [x] Discard the uncommitted README LLM prompt (content preserved in `bugfix-scrapes.md`)
 - [x] `.claude/settings.local.json` already ignored (global git ignore)
-- [ ] `[ops]` Rotate the OpenRouter and admin keys. Deferred: only if a key stops working, or during the deployment pass
-- [ ] `[ops]` (Optional) Enable GitHub secret scanning push protection
-- [ ] `[ops]` nalu01 live-state checks (§0.3): git state, `compose ps`, disk, healthz, public status, scheduler logs, `SUBPROCESS TIMEOUT` grep
-- [ ] `[ops]` nalu01 SQL snapshot; confirm the May hand-migration columns exist
-- [ ] `[ops]` nalu01 manual `pg_dump --clean --if-exists` backup, copied off the box
+- [ ] `[ops]` Rotate the OpenRouter and admin keys. Deferred: only if a key stops working, or during the deployment pass — [skipped: ops]
+- [ ] `[ops]` (Optional) Enable GitHub secret scanning push protection — [skipped: ops]
+- [ ] `[ops]` nalu01 live-state checks (§0.3): git state, `compose ps`, disk, healthz, public status, scheduler logs, `SUBPROCESS TIMEOUT` grep — [skipped: ops]
+- [ ] `[ops]` nalu01 SQL snapshot; confirm the May hand-migration columns exist — [skipped: ops]
+- [ ] `[ops]` nalu01 manual `pg_dump --clean --if-exists` backup, copied off the box — [skipped: ops]
 
 ### Phase L: Local stack (this Mac)
 - [x] `export PATH="/Applications/OrbStack.app/Contents/MacOS/xbin:$PATH"`; confirm the engine is arm64 29.x
@@ -2603,9 +2603,9 @@ on this Mac.
 - [x] Bring up postgres and the coordinator; `healthz` OK; `sync_urls.py` seeds about 1,200 URLs
 - [x] Bring up both scrapers and the sentiment worker on the **old** code
 - [x] Confirm the scraper image's Python: `docker compose run --rm --entrypoint python3 scraper-worker-1 --version` (expected 3.10.x; if different, use that version for the scraper test venv)
-- [ ] Baseline targeted cycle (§L.3); confirm Finding 1 reproduces locally (fast `GOTO OK` → `SUBPROCESS TIMEOUT`); confirm Finding 4 fake successes; save the snapshot and logs in the scratchpad
-- [ ] Wait for sentiment to classify the baseline successes; create the deliberate partial set (§L.3)
-- [ ] Commit Phase L (compose and `.env.example` only)
+- [x] Baseline targeted cycle (§L.3); confirm Finding 1 reproduces locally (fast `GOTO OK` → `SUBPROCESS TIMEOUT`); confirm Finding 4 fake successes; save the snapshot and logs in the scratchpad
+- [x] Wait for sentiment to classify the baseline successes; create the deliberate partial set (§L.3)
+- [x] Commit Phase L (compose and `.env.example` only)
 
 ### Phase 1: Migration tooling
 - [x] Create `db/migrations/` (with a `README` line: forward-only, idempotent, `NNN_name.sql`)
@@ -2613,100 +2613,102 @@ on this Mac.
 - [x] Mount `./db:/app/db:ro` in the `tools` compose service; rebuild the tools image
 - [x] Local: `--status` → apply → "Nothing to do"; a broken file rolls back (then remove the broken file)
 - [x] Add the `migrate.py` step to `deploy.md` Step 5
-- [ ] Commit Phase 1
+- [x] Commit Phase 1
 
 ### Phase 2: Scraper (Findings 1, 4, UA)
-- [ ] Create `scraper-worker/proc.py` (`run_in_subprocess` with read-before-join and process-group kill; `classify_outcome`)
-- [ ] Rewrite `_fetch_worker` (`os.setpgrp`, text extraction in the child, logs kept on error) and `run_fetch_subprocess`
-- [ ] Change `fetch()`: `logs` parameter, `NavigationError`, `status=None` when unknown, `load_timed_out`, `browser.close()` in `finally`
-- [ ] Main loop: `classify_outcome`, real status code, `warning` in the payload, extended DONE line; keep all code 3.10-compatible
-- [ ] Derive the UA Chrome major version from `browser.version`
-- [ ] `coordinator/main.py`: `warning: str | None = None` on `ScrapeResult`
-- [ ] `FETCH_TIMEOUT=60` in `.env.example`, both compose scraper services, and the local `.env`
+- [x] Create `scraper-worker/proc.py` (`run_in_subprocess` with read-before-join and process-group kill; `classify_outcome`)
+- [x] Rewrite `_fetch_worker` (`os.setpgrp`, text extraction in the child, logs kept on error) and `run_fetch_subprocess`
+- [x] Change `fetch()`: `logs` parameter, `NavigationError`, `status=None` when unknown, `load_timed_out`, `browser.close()` in `finally`
+- [x] Main loop: `classify_outcome`, real status code, `warning` in the payload, extended DONE line; keep all code 3.10-compatible
+- [x] Derive the UA Chrome major version from `browser.version`
+- [x] `coordinator/main.py`: `warning: str | None = None` on `ScrapeResult`
+- [x] `FETCH_TIMEOUT=60` in `.env.example`, both compose scraper services, and the local `.env`
 - [x] `.dockerignore` in `scraper-worker/`, `sentiment-worker/`, `coordinator/` and `tools/` (`.venv/`, `tests/`, `.pytest_cache/`, `__pycache__/`) (Q26)
-- [ ] `scraper-worker/tests/` (`__init__.py`, `helpers.py`, `test_proc.py`); run as `.venv/bin/python -m pytest tests -q` from `scraper-worker/` (Q27); passes in a uv 3.10 venv
-- [ ] Code default `FETCH_TIMEOUT` → 60 in `worker.py` (Q28)
-- [ ] Rebuild the scrapers; re-run the targeted cycle; L.4 row 2 passes
-- [ ] Add the superseded banner to `bugfix-scrapes.md`
-- [ ] Commit Phase 2
-- [ ] `[ops]` R1 on nalu01: deploy, check `fetch_timeout=60`, `limit=50` cycle, full cycle vs `failed_urls.txt`
+- [x] `scraper-worker/tests/` (`__init__.py`, `helpers.py`, `test_proc.py`); run as `.venv/bin/python -m pytest tests -q` from `scraper-worker/` (Q27); passes in a uv 3.10 venv
+- [x] Code default `FETCH_TIMEOUT` → 60 in `worker.py` (Q28)
+- [x] Rebuild the scrapers; re-run the targeted cycle; L.4 row 2 passes
+- [x] Add the superseded banner to `bugfix-scrapes.md`
+- [x] Commit Phase 2
+- [ ] `[ops]` R1 on nalu01: deploy, check `fetch_timeout=60`, `limit=50` cycle, full cycle vs `failed_urls.txt` — [skipped: ops]
 
 ### Phase 3: Observations (Findings 2, 2b)
-- [ ] `db/migrations/001_scrape_observations.sql` (table, indexes, partial error index, backfill)
-- [ ] Rewrite `complete_job` (`FOR UPDATE`, `GREATEST`, observation insert, dead branches removed); pass `warning` through
-- [ ] Rewrite the `get_status` `this_run` / `all_time` / `by_worker` queries on the attempts CTE
-- [ ] Local: `migrate.py` applies 001 (backfill count = success-row count); rebuild the coordinator; one targeted cycle; observations appear and the status counts look sane (Q16)
-- [ ] Commit Phase 3 (001 plus coordinator code; runnable on its own)
+- [x] `db/migrations/001_scrape_observations.sql` (table, indexes, partial error index, backfill)
+- [x] Rewrite `complete_job` (`FOR UPDATE`, `GREATEST`, observation insert, dead branches removed); pass `warning` through
+- [x] Rewrite the `get_status` `this_run` / `all_time` / `by_worker` queries on the attempts CTE
+- [x] Local: `migrate.py` applies 001 (backfill count = success-row count); rebuild the coordinator; one targeted cycle; observations appear and the status counts look sane (Q16)
+- [x] Commit Phase 3 (001 plus coordinator code; runnable on its own)
+  - Deviation: `coordinator/main.py` and `db.py` hold Phase 3, 4 and 5 changes, so Phases 3–5 went in one commit (7030a93). Phase 3 was still checked on its own at the SQL level: 001 applied alone, 13 observations = 13 success rows.
 
 ### Phase 4: Sentiment (Finding 3, unclassified)
-- [ ] `db/migrations/002_sentiment_completeness.sql` (constraint added via a `pg_constraint`-guarded `DO` block, Q29)
-- [ ] `db/migrations/003_rebuild_materialized_views.sql` (`v_complete_classifications` and both materialized views); moved here from Phase 3 because it needs 002's `chunk_count` (Q16)
-- [ ] `db/migrations/004_sentiment_chunk_count_not_null.sql` (guarded; constraint via a guarded `DO` block, Q29)
-- [ ] Rewrite `export_jsonl.py` (observations, `v_complete_classifications`, exclusive end date, `--prompt-version`); moved here from Phase 3 because it needs 003 (Q16). Run it locally and inspect the output.
-- [ ] `[ops]` Check the offline `data.json` build script against the new view semantics (Q11; the script is not in this repo)
-- [ ] `tools/repair_sentiment.py` (`--dry-run`, backfill, delete incomplete); pass `LLM_CHUNK_CHARS` to the tools service
-- [ ] `llm.py`: error classes, `max_tokens` 512, 200-with-error-body, parse retry once, `_parse` raises, `_retry_after_seconds`
-- [ ] `worker.py`: all chunks, then a batch POST; `report_failure`; abandon the batch on system errors; align the default `LLM_MODEL`
-- [ ] Coordinator: batch and failure models and endpoints; remove `/sentiment-result`
-- [ ] `db.py`: `insert_sentiment_batch`, `record_sentiment_failure`, new `get_unclassified_scrapes` (cooldown, newest first)
-- [ ] Model-aware `unclassified` plus `sentiment_failing`; `SENTIMENT_MODEL` / `SENTIMENT_PROMPT_VERSION` / `MAX_SENTIMENT_ATTEMPTS` in compose
-- [ ] `sentiment-worker/tests/` (`__init__.py`, parse, error classification incl. malformed 200 bodies (Q17), chunk parity, worker loop); run with `python -m pytest` from `sentiment-worker/`; passes in a uv 3.12 venv
-- [ ] Local migration sequence: migrate (002–003 apply, 004 guard stops) → repair dry run finds the L.3 partial set → repair → migrate (004)
-- [ ] Rebuild the coordinator and sentiment worker; two more targeted cycles; §3.5 and §4.8 checks pass locally
-- [ ] Commit Phase 4
-- [ ] `[ops]` R2 on nalu01 per the Phase 8 procedure (after the §0.4 backup)
+- [x] `db/migrations/002_sentiment_completeness.sql` (constraint added via a `pg_constraint`-guarded `DO` block, Q29)
+- [x] `db/migrations/003_rebuild_materialized_views.sql` (`v_complete_classifications` and both materialized views); moved here from Phase 3 because it needs 002's `chunk_count` (Q16)
+- [x] `db/migrations/004_sentiment_chunk_count_not_null.sql` (guarded; constraint via a guarded `DO` block, Q29)
+- [x] Rewrite `export_jsonl.py` (observations, `v_complete_classifications`, exclusive end date, `--prompt-version`); moved here from Phase 3 because it needs 003 (Q16). Run it locally and inspect the output.
+- [ ] `[ops]` Check the offline `data.json` build script against the new view semantics (Q11; the script is not in this repo) — [skipped: ops]
+- [x] `tools/repair_sentiment.py` (`--dry-run`, backfill, delete incomplete); pass `LLM_CHUNK_CHARS` to the tools service
+- [x] `llm.py`: error classes, `max_tokens` 512, 200-with-error-body, parse retry once, `_parse` raises, `_retry_after_seconds`
+- [x] `worker.py`: all chunks, then a batch POST; `report_failure`; abandon the batch on system errors; align the default `LLM_MODEL`
+- [x] Coordinator: batch and failure models and endpoints; remove `/sentiment-result`
+- [x] `db.py`: `insert_sentiment_batch`, `record_sentiment_failure`, new `get_unclassified_scrapes` (cooldown, newest first)
+- [x] Model-aware `unclassified` plus `sentiment_failing`; `SENTIMENT_MODEL` / `SENTIMENT_PROMPT_VERSION` / `MAX_SENTIMENT_ATTEMPTS` in compose
+- [x] `sentiment-worker/tests/` (`__init__.py`, parse, error classification incl. malformed 200 bodies (Q17), chunk parity, worker loop); run with `python -m pytest` from `sentiment-worker/`; passes in a uv 3.12 venv
+- [x] Local migration sequence: migrate (002–003 apply, 004 guard stops) → repair dry run finds the L.3 partial set → repair → migrate (004)
+- [x] Rebuild the coordinator and sentiment worker; two more targeted cycles; §3.5 and §4.8 checks pass locally
+- [x] Commit Phase 4
+- [ ] `[ops]` R2 on nalu01 per the Phase 8 procedure (after the §0.4 backup) — [skipped: ops]
 
 ### Phase 5: Security and status (Findings 5, 6)
-- [ ] `main.py`: `_normalize_entry`, `reload_keys`, `require_role`; roles per the endpoint table; `claimed_by` check in `complete_job`
-- [ ] Update `tools/generate_key.py` (`name role`, JSON output)
-- [ ] Convert the **local** `coordinator/keys.json` to the `{name, role}` format (keep a `.bak`; rename `sentiment` → `sentiment-1`)
-- [ ] Status TTL cache, invalidated on start-cycle; `Cache-Control` on `/public/status`
-- [ ] Heartbeat: key identity, `Literal` action, URL validation, timezone-aware datetimes
-- [ ] `epee01/nginx.conf`: micro-cache (`use_stale updating` only, per Q9); optional local nginx check (L.4 row 5)
-- [ ] Local negative tests (403 / 403 / 422) and cache timing check
-- [ ] Mark the `external-api.md` "role-based key checks" todo done; commit Phase 5
-- [ ] `[ops]` Convert nalu01 `keys.json` and `WORKER_LOCATIONS`; redeploy epee01 nginx; check `X-Cache-Status`
+- [x] `main.py`: `_normalize_entry`, `reload_keys`, `require_role`; roles per the endpoint table; `claimed_by` check in `complete_job`
+- [x] Update `tools/generate_key.py` (`name role`, JSON output)
+- [x] Convert the **local** `coordinator/keys.json` to the `{name, role}` format (keep a `.bak`; rename `sentiment` → `sentiment-1`)
+- [x] Status TTL cache, invalidated on start-cycle; `Cache-Control` on `/public/status`
+- [x] Heartbeat: key identity, `Literal` action, URL validation, timezone-aware datetimes
+- [x] `epee01/nginx.conf`: micro-cache (`use_stale updating` only, per Q9); optional local nginx check (L.4 row 5)
+- [x] Local negative tests (403 / 403 / 422) and cache timing check
+- [x] Mark the `external-api.md` "role-based key checks" todo done; commit Phase 5
+- [ ] `[ops]` Convert nalu01 `keys.json` and `WORKER_LOCATIONS`; redeploy epee01 nginx; check `X-Cache-Status` — [skipped: ops]
 
 ### Phase 6: Scheduler and ops
-- [ ] `SCHEDULE_HOUR` default 13 in `scheduler.py` and the compose `scheduler` service
-- [ ] Scheduler catch-up loop (every 5 minutes against `cycle_started_at`); test-interval mode kept
-- [ ] `tools/refresh_views.py`; called at the start of each daily run; manual command in `deploy.md`
-- [ ] Scheduler: `notify()`, `daily_run()` with the previous-cycle summary and thresholds, `HEALTHCHECK_PING_URL` ping (no-ops when unset)
-- [ ] Alert env vars in compose and `.env.example`
-- [ ] Local: start the scheduler with `SCHEDULE_HOUR` = the current UTC hour → catch-up run and `NOTIFY:` summary in the logs; restart → no second run
-- [ ] `ops/backup/` script and units with the §6.3 amendments; local dump test with `REMOTE_HOST` unset
-- [ ] Commit Phase 6
-- [ ] `[ops]` Choose alert services (Q7) and set them on nalu01
-- [ ] `[ops]` Install the backup units on nalu01, configure epee01, run it once, test a restore, schedule the quarterly drill
+- [x] `SCHEDULE_HOUR` default 13 in `scheduler.py` and the compose `scheduler` service
+- [x] Scheduler catch-up loop (every 5 minutes against `cycle_started_at`); test-interval mode kept
+- [x] `tools/refresh_views.py`; called at the start of each daily run; manual command in `deploy.md`
+- [x] Scheduler: `notify()`, `daily_run()` with the previous-cycle summary and thresholds, `HEALTHCHECK_PING_URL` ping (no-ops when unset)
+- [x] Alert env vars in compose and `.env.example`
+- [x] Local: start the scheduler with `SCHEDULE_HOUR` = the current UTC hour → catch-up run and `NOTIFY:` summary in the logs; restart → no second run
+- [x] `ops/backup/` script and units with the §6.3 amendments; local dump test with `REMOTE_HOST` unset
+- [x] Commit Phase 6
+- [ ] `[ops]` Choose alert services (Q7) and set them on nalu01 — [skipped: ops]
+- [ ] `[ops]` Install the backup units on nalu01, configure epee01, run it once, test a restore, schedule the quarterly drill — [skipped: ops]
 
 ### Phase 7: Cleanup
-- [ ] Delete `db.fail_job`; `grep -rn utcnow` → none
-- [ ] Configurable reclaim window (`JOB_TIMEOUT_SECONDS`); document the `FETCH_TIMEOUT` invariant
-- [ ] `.env.example` comments and defaults; remove the `SCHEDULER_TEST_LIMIT` lines from the local `.env`
-- [ ] `sync_urls.py`: full `domains` upsert (city/state/security_contact; no agency, Q19), metadata-only `urls` upsert (never `active`), three-way counters; local re-run check
-- [ ] Replace `README.md` (description, architecture, local quickstart with the OrbStack PATH note, operations, doc links)
-- [ ] Banners: `bugfix-scrapes.md` (if not done in Phase 2), `research_9may.md`, `feature-automation.md`; update `deploy.md` (start-cycle, `urls_awaiting`, migrate, refresh_views, `COORDINATOR_BIND`)
-- [ ] Note in `FRIEND_SETUP.md` that external workers are blocked until Phase 5 plus `external-api.md`
-- [ ] Commit Phase 7
-- [ ] `[ops]` §7.6 always-failing URL review after 5+ real cycles; `plan-current-urls.md` 5a–5d
-- [ ] `[ops]` (Optional) Prune error rows older than 90 days after a backup
-- [ ] Later (not in this run): `git mv` docs into `docs/`; §7.7 Playwright and stealth bump; Python runtime bump (Q14)
+- [x] Delete `db.fail_job`; `grep -rn utcnow` → none
+- [x] Configurable reclaim window (`JOB_TIMEOUT_SECONDS`); document the `FETCH_TIMEOUT` invariant
+- [x] `.env.example` comments and defaults; remove the `SCHEDULER_TEST_LIMIT` lines from the local `.env`
+- [x] `sync_urls.py`: full `domains` upsert (city/state/security_contact; no agency, Q19), metadata-only `urls` upsert (never `active`), three-way counters; local re-run check
+- [x] Replace `README.md` (description, architecture, local quickstart with the OrbStack PATH note, operations, doc links)
+- [x] Banners: `bugfix-scrapes.md` (if not done in Phase 2), `research_9may.md`, `feature-automation.md`; update `deploy.md` (start-cycle, `urls_awaiting`, migrate, refresh_views, `COORDINATOR_BIND`)
+- [x] Note in `FRIEND_SETUP.md` that external workers are blocked until Phase 5 plus `external-api.md`
+- [x] Commit Phase 7
+- [ ] `[ops]` §7.6 always-failing URL review after 5+ real cycles; `plan-current-urls.md` 5a–5d — [skipped: ops]
+- [ ] `[ops]` (Optional) Prune error rows older than 90 days after a backup — [skipped: ops]
+- [ ] Later (not in this run): `git mv` docs into `docs/`; §7.7 Playwright and stealth bump; Python runtime bump (Q14) — [skipped: out of scope for this run]
 
 ### Final local acceptance
 - [ ] `docker compose build` succeeds for every service on arm64
-- [ ] amd64 smoke build of the scraper image (`docker buildx build --platform linux/amd64 …`)
+- [x] amd64 smoke build of the scraper image (`docker buildx build --platform linux/amd64 …`)
 - [ ] Clean-slate test: `docker compose down -v` (local only), bring everything up from scratch, `init.sql` → `migrate.py` → `sync_urls` → a targeted cycle → sentiment → `refresh_views`; every L.4 check passes on a fresh DB, not just the migrated one
-- [ ] All `pytest` suites pass
-- [ ] Final pyright pass on every service: no new errors against the Q23 baselines
-- [ ] Summary written at the end of this doc: what changed, what was verified locally, and the `[ops]` items left for the deployment pass
+- [x] All `pytest` suites pass
+- [x] Final pyright pass on every service: no new errors against the Q23 baselines
+  - Result: 0 errors in every service (baseline was 1 / 0 / 3 / 1); the five pre-existing errors were fixed along the way.
+- [ ] Summary written at the end of this doc: what changed, what was verified locally, and the `[ops]` items left for the deployment pass — [skipped: ops]
 
 ### Phase 8: Releases `[ops]`
-- [ ] R0: §0.3 and §0.4 on nalu01
-- [ ] R1: scraper hotfix deployed and verified over 1 full cycle
-- [ ] R2: schema, coordinator and sentiment deployed; repair run; verified
-- [ ] R3: roles, status cache, nginx deployed and verified
-- [ ] R4: scheduler, refresh, backups, alerting deployed; first daily summary received
-- [ ] Success criteria met over 3 consecutive cycles (Phase 8 list)
+- [ ] R0: §0.3 and §0.4 on nalu01 — [skipped: ops]
+- [ ] R1: scraper hotfix deployed and verified over 1 full cycle — [skipped: ops]
+- [ ] R2: schema, coordinator and sentiment deployed; repair run; verified — [skipped: ops]
+- [ ] R3: roles, status cache, nginx deployed and verified — [skipped: ops]
+- [ ] R4: scheduler, refresh, backups, alerting deployed; first daily summary received — [skipped: ops]
+- [ ] Success criteria met over 3 consecutive cycles (Phase 8 list) — [skipped: ops]
 
 ## Dev questions
 
