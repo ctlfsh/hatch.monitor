@@ -1,0 +1,1766 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>hatch.watch — US Government Website Partisan Monitor</title>
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.0/dist/chart.umd.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/chartjs-plugin-annotation@3.0.1/dist/chartjs-plugin-annotation.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/chartjs-adapter-date-fns@3.0.0/dist/chartjs-adapter-date-fns.bundle.min.js"></script>
+  <style>
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      font-size: 16px;
+      line-height: 1.5;
+      color: #1a1a1a;
+      background: #f8f8f6;
+    }
+
+    header {
+      background: #1a1a1a;
+      color: #fff;
+      padding: 1rem 2rem;
+      display: flex;
+      align-items: center;
+      gap: 1.25rem;
+      flex-wrap: wrap;
+    }
+
+    header h1 {
+      font-size: 1.1rem;
+      font-weight: 700;
+      letter-spacing: -0.01em;
+      white-space: nowrap;
+    }
+
+    header p {
+      color: #888;
+      font-size: 0.85rem;
+      margin: 0;
+    }
+
+    #status-btn {
+      margin-left: auto;
+      display: flex;
+      align-items: center;
+      gap: 0.45rem;
+      background: none;
+      border: 1px solid #444;
+      border-radius: 4px;
+      color: #ccc;
+      font-size: 0.8rem;
+      font-weight: 600;
+      padding: 0.3rem 0.75rem;
+      cursor: pointer;
+      letter-spacing: 0.04em;
+      text-transform: uppercase;
+      white-space: nowrap;
+      transition: border-color 0.15s, color 0.15s;
+    }
+
+    #status-btn:hover { border-color: #888; color: #fff; }
+
+    #status-light {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: #555;
+      flex-shrink: 0;
+      transition: background 0.3s;
+    }
+
+    #status-light.green { background: #2ecc71; box-shadow: 0 0 4px #2ecc71; }
+    #status-light.red   { background: #e74c3c; box-shadow: 0 0 4px #e74c3c; }
+
+    /* ── Status modal ── */
+    #status-modal-overlay {
+      display: none;
+      position: fixed;
+      inset: 0;
+      background: rgba(0,0,0,0.55);
+      z-index: 1000;
+      align-items: center;
+      justify-content: center;
+    }
+
+    #status-modal-overlay.open { display: flex; }
+
+    #status-modal {
+      background: #fff;
+      border-radius: 8px;
+      width: min(680px, 95vw);
+      max-height: 90vh;
+      overflow-y: auto;
+      padding: 1.75rem;
+      position: relative;
+      box-shadow: 0 8px 32px rgba(0,0,0,0.22);
+    }
+
+    #status-modal h2 {
+      font-size: 1rem;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      color: #444;
+      margin-bottom: 1.25rem;
+      padding-bottom: 0.75rem;
+      border-bottom: 1px solid #eee;
+    }
+
+    #modal-close {
+      position: absolute;
+      top: 1rem;
+      right: 1rem;
+      background: none;
+      border: none;
+      font-size: 1.25rem;
+      color: #888;
+      cursor: pointer;
+      line-height: 1;
+      padding: 0.2rem 0.4rem;
+    }
+
+    #modal-close:hover { color: #1a1a1a; }
+
+    .container {
+      max-width: 1100px;
+      margin: 0 auto;
+      padding: 2rem;
+    }
+
+    /* ── KPI groups ── */
+    .stats-group {
+      margin-bottom: 2.5rem;
+    }
+
+    .stats-group-label {
+      font-size: 0.72rem;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.08em;
+      color: #888;
+      margin-bottom: 0.6rem;
+    }
+
+    .stats {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+      gap: 1rem;
+    }
+
+    .stat {
+      background: #fff;
+      border: 1px solid #e0e0e0;
+      border-radius: 6px;
+      padding: 1.25rem 1.5rem;
+    }
+
+    .stat-value {
+      font-size: 2rem;
+      font-weight: 700;
+      letter-spacing: -0.03em;
+      line-height: 1;
+    }
+
+    .stat-value.partisan { color: #c0392b; }
+    .stat-value.neutral  { color: #2c7a4b; }
+
+    .stat-label {
+      font-size: 0.8rem;
+      color: #666;
+      margin-top: 0.4rem;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+    }
+
+    .stat-footnote {
+      font-size: 0.72rem;
+      color: #aaa;
+      margin-top: 0.3rem;
+    }
+
+    /* ── Sections ── */
+    section {
+      background: #fff;
+      border: 1px solid #e0e0e0;
+      border-radius: 6px;
+      padding: 1.75rem;
+      margin-bottom: 2rem;
+    }
+
+    section h2 {
+      font-size: 1rem;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      color: #444;
+      margin-bottom: 1.25rem;
+      padding-bottom: 0.75rem;
+      border-bottom: 1px solid #eee;
+    }
+
+    /* ── Chart toggle ── */
+    .chart-toggle {
+      display: flex;
+      gap: 0.5rem;
+      margin-bottom: 1rem;
+    }
+
+    .chart-toggle button {
+      padding: 0.35rem 1rem;
+      font-size: 0.82rem;
+      font-weight: 600;
+      border: 1px solid #ccc;
+      border-radius: 4px;
+      background: #fff;
+      color: #555;
+      cursor: pointer;
+    }
+
+    .chart-toggle button.active {
+      background: #1a1a1a;
+      color: #fff;
+      border-color: #1a1a1a;
+    }
+
+    .chart-wrap {
+      position: relative;
+      height: 320px;
+    }
+
+    .chart-note {
+      font-size: 0.75rem;
+      color: #999;
+      margin-top: 0.6rem;
+      font-style: italic;
+    }
+
+    /* ── Notable event callout ── */
+    .notable-callout {
+      margin-top: 1.25rem;
+      border: 1px solid #e6a817;
+      border-left: 4px solid #e6a817;
+      border-radius: 4px;
+      background: #fffdf5;
+      padding: 0.85rem 1rem;
+      font-size: 0.85rem;
+      color: #444;
+      line-height: 1.5;
+    }
+
+    .notable-callout strong {
+      color: #b07a00;
+      display: block;
+      margin-bottom: 0.3rem;
+      font-size: 0.78rem;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+    }
+
+    .notable-callout a {
+      color: #b07a00;
+      font-weight: 600;
+      text-decoration: none;
+      white-space: nowrap;
+    }
+
+    .notable-callout a:hover { text-decoration: underline; }
+
+    /* ── Cards ── */
+    .cards-controls {
+      display: flex;
+      gap: 0.75rem;
+      margin-bottom: 1rem;
+      flex-wrap: wrap;
+      align-items: center;
+    }
+
+    .cards-controls input {
+      padding: 0.4rem 0.75rem;
+      border: 1px solid #ccc;
+      border-radius: 4px;
+      font-size: 0.875rem;
+      width: 260px;
+    }
+
+    .cards-controls select {
+      padding: 0.4rem 0.75rem;
+      border: 1px solid #ccc;
+      border-radius: 4px;
+      font-size: 0.875rem;
+      background: #fff;
+    }
+
+    #cards-count {
+      font-size: 0.8rem;
+      color: #888;
+      margin-left: auto;
+    }
+
+    .cards {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(320px, 1fr));
+      gap: 1rem;
+    }
+
+    .card {
+      border: 1px solid #e8e8e8;
+      border-radius: 5px;
+      padding: 1rem;
+      background: #fafafa;
+    }
+
+    .card-url {
+      font-size: 0.85rem;
+      font-weight: 600;
+      color: #1a1a1a;
+      word-break: break-all;
+    }
+
+    .card-url a {
+      color: inherit;
+      text-decoration: none;
+    }
+
+    .card-url a:hover { text-decoration: underline; }
+
+    .card-meta {
+      font-size: 0.75rem;
+      color: #888;
+      margin-top: 0.3rem;
+      margin-bottom: 0.6rem;
+    }
+
+    .card-visits {
+      font-size: 0.75rem;
+      color: #c0392b;
+      margin-top: 0.2rem;
+      margin-bottom: 0.4rem;
+      font-weight: 600;
+    }
+
+    .card-rationale {
+      font-size: 0.85rem;
+      color: #444;
+      line-height: 1.45;
+      border-left: 3px solid #c0392b;
+      padding-left: 0.6rem;
+    }
+
+    .card-quote {
+      margin-top: 0.5rem;
+      font-size: 0.82rem;
+      font-style: italic;
+      color: #333;
+      background: #fff8f8;
+      border: 1px solid #f0d0d0;
+      border-radius: 3px;
+      padding: 0.5rem 0.65rem;
+    }
+
+    .card-quote::before {
+      content: '\201C';
+      color: #c0392b;
+      font-style: normal;
+      font-weight: 700;
+      margin-right: 0.1rem;
+    }
+
+    .card-quote::after {
+      content: '\201D';
+      color: #c0392b;
+      font-style: normal;
+      font-weight: 700;
+      margin-left: 0.1rem;
+    }
+
+    .load-more {
+      display: block;
+      width: 100%;
+      margin-top: 1rem;
+      padding: 0.6rem;
+      background: none;
+      border: 1px solid #ccc;
+      border-radius: 4px;
+      font-size: 0.875rem;
+      cursor: pointer;
+      color: #444;
+    }
+
+    .load-more:hover { background: #f0f0f0; }
+
+    /* ── Flips table ── */
+    .flips-table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 0.875rem;
+    }
+
+    .flips-table th {
+      text-align: left;
+      padding: 0.5rem 0.75rem;
+      font-size: 0.75rem;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      color: #888;
+      border-bottom: 1px solid #eee;
+    }
+
+    .flips-table td {
+      padding: 0.5rem 0.75rem;
+      border-bottom: 1px solid #f0f0f0;
+      vertical-align: middle;
+    }
+
+    .flips-table tr:last-child td { border-bottom: none; }
+
+    .flips-table a {
+      color: #1a1a1a;
+      text-decoration: none;
+      font-weight: 500;
+    }
+
+    .flips-table a:hover { text-decoration: underline; }
+
+    .badge {
+      display: inline-block;
+      padding: 0.2rem 0.5rem;
+      border-radius: 3px;
+      font-size: 0.75rem;
+      font-weight: 600;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+    }
+
+    .badge.partisan { background: #fde8e8; color: #c0392b; }
+    .badge.neutral  { background: #e8f5ed; color: #2c7a4b; }
+
+    .arrow { color: #999; margin: 0 0.3rem; }
+
+    /* ── Methodology ── */
+    .methodology {
+      font-size: 0.85rem;
+      color: #555;
+      line-height: 1.6;
+    }
+
+    .methodology h3 {
+      font-size: 0.85rem;
+      font-weight: 700;
+      color: #333;
+      margin-top: 1.25rem;
+      margin-bottom: 0.4rem;
+    }
+
+    .methodology h3:first-child { margin-top: 0; }
+
+    .methodology p { margin-bottom: 0.75rem; }
+    .methodology p:last-child { margin-bottom: 0; }
+
+    /* ── System status ── */
+    .status-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+      gap: 1rem;
+      margin-bottom: 1.5rem;
+    }
+
+    .status-stat {
+      background: #f8f8f6;
+      border: 1px solid #e8e8e8;
+      border-radius: 5px;
+      padding: 1rem 1.25rem;
+    }
+
+    .status-stat-value {
+      font-size: 1.6rem;
+      font-weight: 700;
+      letter-spacing: -0.03em;
+      line-height: 1;
+      color: #1a1a1a;
+    }
+
+    .status-stat-label {
+      font-size: 0.75rem;
+      color: #888;
+      margin-top: 0.35rem;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+    }
+
+    .worker-table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 0.875rem;
+      margin-bottom: 1.25rem;
+    }
+
+    .worker-table th {
+      text-align: left;
+      padding: 0.5rem 0.75rem;
+      font-size: 0.75rem;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      color: #888;
+      border-bottom: 1px solid #eee;
+    }
+
+    .worker-table td {
+      padding: 0.5rem 0.75rem;
+      border-bottom: 1px solid #f0f0f0;
+    }
+
+    .worker-table tr:last-child td { border-bottom: none; }
+
+    #worker-map { border-radius: 4px; border: 1px solid #e0e0e0; }
+
+    #status-schedule {
+      display: flex;
+      gap: 2rem;
+      font-size: 0.8rem;
+      color: #666;
+      margin-bottom: 1.25rem;
+    }
+
+    #status-updated {
+      font-size: 0.75rem;
+      color: #aaa;
+      margin-top: 0.75rem;
+    }
+
+    .stat-sub {
+      margin-top: 0.5rem;
+      display: flex;
+      flex-direction: column;
+      gap: 0.2rem;
+      font-size: 0.75rem;
+    }
+
+    .stat-sub-good   { color: #2c7a4b; }
+    .stat-sub-failed { color: #c0392b; }
+
+    footer {
+      text-align: center;
+      padding: 2rem;
+      font-size: 0.8rem;
+      color: #aaa;
+    }
+  </style>
+</head>
+<body>
+
+<header>
+  <h1>hatch.watch</h1>
+  <p>Tracking partisan content on US federal government websites over time</p>
+  <button id="status-btn" onclick="openStatusModal()">
+    <span id="status-light"></span>
+    Status
+  </button>
+</header>
+
+<!-- Status modal -->
+<div id="status-modal-overlay" onclick="handleOverlayClick(event)">
+  <div id="status-modal">
+    <button id="modal-close" onclick="closeStatusModal()" aria-label="Close">&times;</button>
+    <h2>System Status</h2>
+    <div id="status-schedule">
+      <span id="stat-cyclestart">Run started: —</span>
+      <span id="stat-lastrun">Last scrape: —</span>
+      <span id="stat-nextrun">Next run: —</span>
+    </div>
+    <div class="status-grid">
+      <div class="status-stat">
+        <div class="status-stat-value" id="stat-awaiting">—</div>
+        <div class="status-stat-label">URLs awaiting scraping</div>
+      </div>
+      <div class="status-stat">
+        <div class="status-stat-value" id="stat-inprogress">—</div>
+        <div class="status-stat-label">Jobs in progress</div>
+      </div>
+      <div class="status-stat">
+        <div class="status-stat-value" id="stat-thisrun">—</div>
+        <div class="status-stat-label">Total this run</div>
+        <div class="stat-sub">
+          <span class="stat-sub-good"   id="stat-thisrun-good"></span>
+          <span class="stat-sub-failed" id="stat-thisrun-failed"></span>
+        </div>
+      </div>
+      <div class="status-stat">
+        <div class="status-stat-value" id="stat-scraped-alltime">—</div>
+        <div class="status-stat-label">All time</div>
+        <div class="stat-sub">
+          <span class="stat-sub-good"   id="stat-alltime-good"></span>
+          <span class="stat-sub-failed" id="stat-alltime-failed"></span>
+        </div>
+      </div>
+      <div class="status-stat">
+        <div class="status-stat-value" id="stat-classified">—</div>
+        <div class="status-stat-label">Classified</div>
+      </div>
+      <div class="status-stat">
+        <div class="status-stat-value" id="stat-unclassified">—</div>
+        <div class="status-stat-label">Awaiting classification</div>
+      </div>
+    </div>
+    <table class="worker-table">
+      <thead>
+        <tr><th>Worker</th><th>Location</th><th>Jobs completed</th><th>Current activity</th></tr>
+      </thead>
+      <tbody id="worker-tbody"></tbody>
+    </table>
+    <div id="worker-map" style="height: 300px;"></div>
+    <p id="status-updated"></p>
+  </div>
+</div>
+
+<div class="container">
+
+  <!-- Summary stats: Sites group -->
+  <div class="stats-group">
+    <div class="stats-group-label">Sites</div>
+    <div class="stats" id="stats-sites"></div>
+  </div>
+
+  <!-- Summary stats: Reach group -->
+  <div class="stats-group" id="stats-reach-group" style="display:none">
+    <div class="stats-group-label">Reach (daily visits to partisan sites)</div>
+    <div class="stats" id="stats-reach"></div>
+  </div>
+
+  <!-- Time series chart -->
+  <section>
+    <h2>Partisan detections over time</h2>
+    <div class="chart-toggle">
+      <button id="toggle-sites" class="active" onclick="switchChart('sites')">Sites</button>
+      <button id="toggle-traffic" onclick="switchChart('traffic')">Traffic %</button>
+      <button id="toggle-daily" style="display:none" onclick="switchChart('daily')">Est. Daily</button>
+      <button id="toggle-cumulative" style="display:none" onclick="switchChart('cumulative')">Est. Reach</button>
+    </div>
+    <div id="daily-legend" style="display:none; font-size:0.8rem; color:#666; margin: 0.4rem 0 0 0.25rem; gap:1.25rem; align-items:center;">
+      <span><span style="display:inline-block;width:12px;height:12px;background:rgba(192,57,43,0.85);border-radius:2px;margin-right:4px;vertical-align:middle"></span>Snapshot day (measured)</span>
+      <span><span style="display:inline-block;width:12px;height:12px;background:rgba(192,57,43,0.30);border-radius:2px;margin-right:4px;vertical-align:middle"></span>Interpolated (estimated)</span>
+      <span><span style="display:inline-block;width:20px;height:2px;background:rgba(150,150,150,0.8);margin-right:4px;vertical-align:middle;position:relative;top:-1px"></span>Total .gov traffic (7-day avg)</span>
+    </div>
+    <div class="chart-wrap">
+      <canvas id="chart"></canvas>
+    </div>
+    <p class="chart-note" id="chart-note"></p>
+    <div id="notable-callouts"></div>
+  </section>
+
+  <!-- Partisan cards -->
+  <section>
+    <h2>Partisan detections</h2>
+    <div class="cards-controls">
+      <input type="text" id="search" placeholder="Filter by URL or keyword…">
+      <select id="date-filter"><option value="">All dates</option></select>
+      <select id="category-filter">
+        <option value="">All site types</option>
+        <option value="agency">Agency sites only</option>
+        <option value="congressional">Congressional sites</option>
+        <option value="archive">Historical archives</option>
+      </select>
+      <select id="sort-filter">
+        <option value="traffic">Sort: by traffic</option>
+        <option value="newest">Sort: newest first</option>
+      </select>
+      <span id="cards-count"></span>
+    </div>
+    <div class="cards" id="cards"></div>
+    <button class="load-more" id="load-more" style="display:none">Show more</button>
+  </section>
+
+  <!-- Label flips -->
+  <section>
+    <h2>Sites that changed classification</h2>
+    <table class="flips-table" id="flips-table">
+      <thead>
+        <tr>
+          <th>URL</th>
+          <th>Change</th>
+          <th>First seen</th>
+          <th>Last seen</th>
+        </tr>
+      </thead>
+      <tbody id="flips-body"></tbody>
+    </table>
+  </section>
+
+  <!-- Methodology -->
+  <section>
+    <h2>Methodology</h2>
+    <div class="methodology">
+      <h3>Site classification</h3>
+      <p>
+        Homepages of ~1,300 US federal government (.gov) websites were scraped at multiple points
+        between October 2025 and February 2026 using a Playwright-based scraper to retrieve rendered
+        page content.
+      </p>
+      <p>
+        Each page's text (up to 4,000 characters) was classified using
+        <strong>Google Gemma 4 31B</strong> (prompt version <code>v2-with-quote</code>).
+        Sites were labeled <strong>partisan</strong> if the text contained explicit partisan language:
+        named party attacks, political blame statements, or campaign-style rhetoric.
+        Factual policy descriptions and neutral government content were labeled <strong>neutral</strong>.
+        Pages that were blocked, empty, or returned errors are labeled <strong>unknown</strong>.
+      </p>
+      <p>
+        For each partisan classification, the model also extracted a verbatim quote from the page text —
+        the specific phrase that triggered the classification. This quote is displayed alongside each
+        site's classification rationale.
+      </p>
+      <p>
+        Results are categorized into three groups: <strong>agency sites</strong> (executive branch
+        departments and agencies), <strong>congressional sites</strong> (official caucus and
+        leadership pages, which are expected to reflect partisan positions), and
+        <strong>historical archives</strong> (frozen sites from prior administrations).
+        Headline statistics and charts reflect agency sites only. All categories appear in the
+        partisan detections feed above.
+      </p>
+      <p>
+        <strong>News reporting exclusions:</strong> One .gov domain — <code>voa.gov</code> (Voice of America)
+        — is excluded from partisan counts and visit totals. VOA is a government-funded news broadcaster;
+        its homepage displays rotating news headlines, and partisan framing in those headlines reflects
+        news coverage of political events rather than the agency's own messaging. This is distinct from
+        <code>usagm.gov</code> (USAGM, VOA's parent agency), whose homepage uses its own press releases
+        in partisan language and is correctly included.
+      </p>
+      <p>
+        <strong>Manual overrides:</strong> Four site-snapshot combinations were manually reclassified
+        as partisan after the model returned a neutral label. In each case, manual review of the scraped
+        page text confirmed explicit partisan content that the model missed: agency branding attributing
+        the agency to a named president (<code>cpsc.gov</code>, <code>eeoc.gov</code>), campaign-style
+        press release headlines (<code>ustr.gov</code>), and a record with an API classification error
+        at a snapshot where every surrounding snapshot was classified partisan with identical content
+        (<code>treasury.gov</code>).
+      </p>
+
+      <h3>Traffic data</h3>
+      <p>
+        Visit counts come from the <a href="https://analytics.usa.gov/" target="_blank" rel="noopener">Digital Analytics Program (DAP)</a>,
+        a GSA-run platform that collects traffic data from participating federal websites.
+        In the DAP, a <strong>"visit" is a session</strong> — a continuous period of interaction that begins
+        when a user opens a page and ends when they close it or go idle for 30 minutes. Visit counts
+        are not pageviews and not unique visitors; one person can generate multiple visits in a day.
+        All traffic figures are reported as <strong>daily visits (sessions)</strong>.
+      </p>
+      <p>
+        Traffic is matched on an <strong>exact apex domain basis only</strong> — we use the visit count
+        for <code>irs.gov</code> directly, and do not aggregate subdomain traffic (e.g.
+        <code>apps.irs.gov</code>). Visitors to those subdomains probably never saw the homepage content we
+        classified; including them would potentially misrepresent the reach of partisan content.
+      </p>
+      <p>
+        Of the 1,336 sites tracked, <strong>898 have no presence in DAP at all</strong> and an additional
+        54 appear only via subdomains. We do not know whether absent sites are low-traffic or simply
+        not enrolled in DAP analytics. These sites are shown as "no data" — not zero — in all traffic figures.
+        Visit counts reflect only the ~360–390 domains with confirmed DAP data per snapshot.
+      </p>
+      <p>
+        <strong>Interpreting the Traffic % chart:</strong> Reach percentage is calculated as partisan site visits
+        divided by (partisan + neutral) site visits for sites with DAP data. Unknown/blocked sites are excluded
+        from this calculation — they have no content and no measurable traffic. This is intentional: the Sites
+        chart shows 3 datasets (partisan, neutral, unknown) while the Traffic % chart shows a single line,
+        because unknown sites have no visit data to plot.
+      </p>
+      <p>
+        <strong>Day-of-week effects:</strong> Government website traffic is heavily weekday-weighted. Three
+        snapshots fall on Sundays (Oct 12, Feb 1, Feb 8) and show lower total visits than weekday snapshots.
+        The Traffic % view normalizes for this — percentages are directly comparable across snapshots
+        regardless of overall traffic volume.
+      </p>
+      <p>
+        The coverage count shown in reach KPI footnotes reflects the exact number of tracked sites with
+        DAP data for the latest snapshot.
+      </p>
+
+      <h3>Estimating cumulative partisan reach</h3>
+      <p>
+        The <strong>Est. Reach</strong> chart shows a running total of estimated daily visits to
+        partisan agency sites across the full observation period (Oct 12, 2025 – Feb 8, 2026).
+      </p>
+      <p>
+        <strong>Method:</strong> For each pair of consecutive snapshots with distinct calendar dates,
+        we identify agency sites that were classified partisan at <em>both</em> the earlier and later
+        snapshot. Every calendar day between those two snapshots is attributed to those sites — visits
+        for each day are looked up in the DAP cache and summed. This is a conservative estimate: a site
+        must be confirmed partisan at both surrounding snapshots to be counted for any day in between.
+        Where a same-day snapshot pair exists (Nov 13 AM/PM, Jan 30/Jan 30 PM, Jan 31 AM), those pairs
+        contribute zero inter-snapshot days and are skipped; the conservative (neutral) side is always
+        used when a site's status is ambiguous at a same-day boundary.
+      </p>
+      <p>
+        <strong>Boundary days:</strong> Oct 12 is included — a site partisan at both Oct 12 and Nov 6
+        is counted from Oct 12 onward. Feb 8 (the final snapshot) is a special case: sites classified
+        partisan at Feb 8 are counted for that single day with no subsequent snapshot required.
+      </p>
+      <p>
+        <strong>The 77-day gap (Nov 13 – Jan 29)</strong> is the longest interval without an intermediate
+        snapshot, shown as a shaded band on the chart. Jan 6, 2026 (one year after the Jan 6 Capitol
+        event) and Jan 20, 2026 (one year after the inauguration) both fall within this window and
+        represent plausible moments of heightened partisan activity on government websites. This estimate
+        neither confirms nor denies activity during this period — it is an extrapolation from the
+        Nov 13 PM and Jan 29 snapshots.
+      </p>
+      <p>
+        Days with no DAP data are silently excluded; the cumulative value carries forward across those
+        gaps on the chart.
+      </p>
+      <p>
+        The <strong>Est. Daily</strong> chart shows the same data broken down by calendar day — the
+        per-day partisan visit count rather than the running total. Dark bars are snapshot days (sites
+        were actually classified on that date); light bars are interpolated days where partisan status
+        is extrapolated from the surrounding snapshots. The same snapshot-bracketing methodology applies:
+        a day is counted only if the site was partisan at both the preceding and following snapshot.
+      </p>
+      <p>
+        The gray line on the Est. Daily chart is the <strong>7-day trailing rolling average</strong> of
+        total named-domain .gov traffic — the current day and the 6 preceding days averaged together,
+        so no future data is incorporated. It provides a stable baseline showing overall government web
+        activity for context. Raw daily totals are available in the tooltip for full transparency.
+      </p>
+      <p>
+        <strong>Why a rolling average?</strong> Raw daily .gov traffic swings approximately 2× between
+        weekdays (~75–85M visits) and weekends (~45–58M visits) due to federal workforce patterns
+        unrelated to partisan content. The 7-day window covers one full weekday/weekend cycle, smoothing
+        this variation to a clean backdrop.
+      </p>
+      <p>
+        <strong>Why named domains only?</strong> The DAP feed includes an <code>(other)</code> aggregate
+        bucket that produced an <a href="https://github.com/18F/analytics.usa.gov/issues/1621" target="_blank" rel="noopener">anomalous spike</a> of ~72M visits/day during Jan 4–13, 2026, with no
+        corresponding increase in any named domain. This is most probably a DAP reporting artifact, not real
+        traffic (USPS, NIH, IRS, SSA, and other named domains show unchanged visit counts across the
+        same period). This bucket is excluded from the baseline line. It does not affect the partisan
+        visit figures, which are computed by looking up specific named domains only.
+      </p>
+      <p>
+        <strong>Key finding:</strong> Total .gov traffic was essentially unchanged on Nov 13, 2025 —
+        the 7-day rolling average moved from ~64.0M to ~64.5M — while partisan site visits dropped
+        ~70% (from ~1.3M to ~442K). Visits impacted by partisan messages fell from approximately 2% 
+        of total tracked .gov traffic before Nov 13 to approximately 0.6% after. The overlay makes 
+        this contrast visible at a glance: the gray line is flat while the bars drop sharply.
+      </p>
+
+      <h3>Caveats and potential biases in the cumulative estimate</h3>
+      <ul style="margin: 0.75rem 0 0.75rem 1.5rem; line-height: 1.8">
+        <li><strong>Continuity assumption</strong> — a site confirmed partisan at two snapshots may have
+          briefly removed or added partisan language in between. The estimate could be either higher or
+          lower than actual exposure; this is not a one-directional bias.</li>
+        <li><strong>77-day gap</strong> — the Nov 13–Jan 29 interval is the longest extrapolation window.
+          The Jan 6 and Jan 20 anniversaries within it are unverified by any intermediate snapshot.</li>
+        <li><strong>Apex-domain only</strong> — subdomain traffic (e.g. <code>apps.irs.gov</code>) is
+          excluded. For agencies with complex subdomain structures, the estimate understates total web presence.</li>
+        <li><strong>DAP coverage gap</strong> — ~898 tracked sites have no DAP data at all. If any carried
+          partisan content, their visits are not counted. The total is a floor, not a ceiling.</li>
+        <li><strong>Visits ≠ unique people</strong> — DAP visits are sessions; one person can generate
+          multiple sessions per day. This counts sessions, not individuals reached.</li>
+        <li><strong>Homepage only</strong> — we classified homepage text. A visitor may have navigated
+          directly to an interior page and never seen the partisan content on the homepage.</li>
+      </ul>
+
+      <h3>Data</h3>
+      <p>
+        Raw data is available for download. This project is independent and not affiliated with
+        any government agency.
+      </p>
+    </div>
+  </section>
+
+</div>
+
+<footer>
+  Data last updated: <span id="last-updated"></span>
+</footer>
+
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script>
+  const STATUS_URL = window.location.hostname === 'localhost'
+    ? 'http://localhost:8000/public/status'
+    : '/api/status';
+
+  let statusMap = null;
+  const workerMarkers = {};
+  let mapInitialized = false;
+
+  function openStatusModal() {
+    document.getElementById('status-modal-overlay').classList.add('open');
+    if (!mapInitialized) {
+      mapInitialized = true;
+      statusMap = L.map('worker-map').setView([21.35, -158.07], 12);
+      L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+        attribution: '© OpenStreetMap contributors'
+      }).addTo(statusMap);
+      // Re-render any markers fetched before map was created
+      if (window._pendingWorkers) {
+        updateMarkers(window._pendingWorkers);
+        window._pendingWorkers = null;
+      }
+    }
+    setTimeout(() => statusMap && statusMap.invalidateSize(), 50);
+  }
+
+  function closeStatusModal() {
+    document.getElementById('status-modal-overlay').classList.remove('open');
+  }
+
+  function handleOverlayClick(e) {
+    if (e.target === document.getElementById('status-modal-overlay')) closeStatusModal();
+  }
+
+  document.addEventListener('keydown', e => {
+    if (e.key === 'Escape') closeStatusModal();
+  });
+
+  function updateMarkers(workers) {
+    if (!statusMap) { window._pendingWorkers = workers; return; }
+    const seenIds = new Set();
+    for (const w of workers) {
+      seenIds.add(w.id);
+      if (w.lat != null && w.lon != null) {
+        const tip = `${w.label || w.id}: ${w.completed.toLocaleString()} jobs`;
+        if (workerMarkers[w.id]) {
+          workerMarkers[w.id].setTooltipContent(tip);
+        } else {
+          workerMarkers[w.id] = L.circleMarker([w.lat, w.lon], {
+            radius: 10,
+            color: '#2563eb',
+            fillColor: '#3b82f6',
+            fillOpacity: 0.8,
+          }).addTo(statusMap).bindTooltip(tip, { permanent: true, direction: 'top' });
+        }
+      }
+    }
+    for (const id of Object.keys(workerMarkers)) {
+      if (!seenIds.has(id)) {
+        statusMap.removeLayer(workerMarkers[id]);
+        delete workerMarkers[id];
+      }
+    }
+  }
+
+  const light = document.getElementById('status-light');
+
+  async function fetchStatus() {
+    try {
+      const res = await fetch(STATUS_URL);
+      if (!res.ok) { light.className = 'red'; return; }
+      const d = await res.json();
+
+      const hasWorkers = d.workers && d.workers.some(w => w.completed > 0);
+      light.className = hasWorkers ? 'green' : 'red';
+
+      document.getElementById('stat-awaiting').textContent =
+        (d.urls_awaiting ?? 0).toLocaleString();
+      document.getElementById('stat-inprogress').textContent =
+        d.jobs.in_progress.toLocaleString();
+
+      const tr = d.this_run || {total: 0, good: 0, failed: 0};
+      document.getElementById('stat-thisrun').textContent =
+        (tr.total ?? 0).toLocaleString();
+      document.getElementById('stat-thisrun-good').textContent =
+        tr.good > 0 ? `● good ${tr.good.toLocaleString()}` : '';
+      document.getElementById('stat-thisrun-failed').textContent =
+        tr.failed > 0 ? `● failed ${tr.failed.toLocaleString()}` : '';
+
+      const at = d.all_time || {total: 0, good: 0, failed: 0};
+      document.getElementById('stat-scraped-alltime').textContent =
+        (at.total ?? 0).toLocaleString();
+      document.getElementById('stat-alltime-good').textContent =
+        at.good > 0 ? `● good ${at.good.toLocaleString()}` : '';
+      document.getElementById('stat-alltime-failed').textContent =
+        at.failed > 0 ? `● failed ${at.failed.toLocaleString()}` : '';
+
+      document.getElementById('stat-classified').textContent =
+        d.sentiment_runs.total.toLocaleString();
+      document.getElementById('stat-unclassified').textContent =
+        d.sentiment_runs.unclassified.toLocaleString();
+
+      if (d.cycle_started_at) {
+        document.getElementById('stat-cyclestart').textContent =
+          'Run started: ' + new Date(d.cycle_started_at).toLocaleString();
+      }
+      if (d.last_scrape_at) {
+        document.getElementById('stat-lastrun').textContent =
+          'Last scrape: ' + new Date(d.last_scrape_at).toLocaleString();
+      }
+      if (d.next_run_at) {
+        document.getElementById('stat-nextrun').textContent =
+          'Next run: ' + new Date(d.next_run_at).toLocaleString();
+      }
+
+      const tbody = document.getElementById('worker-tbody');
+      tbody.innerHTML = '';
+      for (const w of d.workers) {
+        const tr = document.createElement('tr');
+        const action = w.action || 'waiting';
+        const activity = action === 'waiting'
+          ? '<span style="color:#aaa">waiting</span>'
+          : `${action} <span style="font-size:0.8em;color:#555">${escHtml(w.current_url || '')}</span>`;
+        const jobsCell = w.id.includes('sentiment') ? '—' : w.completed.toLocaleString();
+        tr.innerHTML = `<td>${escHtml(w.id)}</td><td>${escHtml(w.label || '—')}</td><td>${jobsCell}</td><td>${activity}</td>`;
+        tbody.appendChild(tr);
+      }
+
+      updateMarkers(d.workers);
+
+      document.getElementById('status-updated').textContent =
+        'Last updated: ' + new Date().toLocaleTimeString();
+    } catch (e) {
+      light.className = 'red';
+      document.getElementById('status-updated').textContent = 'Status unavailable';
+    }
+  }
+
+  fetchStatus();
+  setInterval(fetchStatus, 15000);
+</script>
+
+<script>
+const PAGE_SIZE = 24;
+const SNAPSHOT_DATES = new Set([
+  '2025-10-12','2025-11-06','2025-11-13',
+  '2026-01-29','2026-01-30','2026-01-31',
+  '2026-02-01','2026-02-02','2026-02-03','2026-02-04','2026-02-08'
+]);
+let allCards = [];
+let filtered = [];
+let shown = 0;
+let chartInstance = null;
+let chartMode = 'sites';
+let timeSeriesData = null;
+let notableEvents = [];
+
+async function init() {
+  const data = await fetch('data.json').then(r => r.json());
+  timeSeriesData = data.time_series;
+  notableEvents = data.notable_events || [];
+
+  renderStats(data.summary);
+  renderChart(data.time_series, 'sites');
+  renderNotableCallouts(notableEvents);
+  renderCards(data.partisan_cards);
+  renderFlips(data.flips);
+
+  // Show Est. Reach toggle only if cumulative data present
+  if (data.time_series.cumulative_partisan_visits?.length > 0) {
+    document.getElementById('toggle-cumulative').style.display = '';
+    document.getElementById('toggle-daily').style.display = '';
+  }
+
+  document.getElementById('last-updated').textContent = data.summary.latest_date;
+}
+
+function fmtVisits(n) {
+  if (!n) return '0';
+  if (n >= 1e6) return (n / 1e6).toFixed(1) + 'M';
+  if (n >= 1e3) return Math.round(n / 1e3) + 'K';
+  return n.toLocaleString();
+}
+
+function fmtVisitsFull(n) {
+  return '~' + n.toLocaleString();
+}
+
+function renderStats(s) {
+  const pct = s.latest_partisan + s.latest_neutral + s.latest_unknown > 0
+    ? ((s.latest_partisan / (s.latest_partisan + s.latest_neutral + s.latest_unknown)) * 100).toFixed(1)
+    : '0';
+
+  // Sites group
+  const siteItems = [
+    { value: s.latest_partisan, label: `Partisan sites (${s.latest_date})`, cls: 'partisan' },
+    { value: pct + '%',         label: 'Of sites with content',              cls: 'partisan' },
+    { value: s.total_sites.toLocaleString(), label: 'Unique sites tracked',  cls: '' },
+    { value: s.snapshots,       label: 'Snapshots taken',                   cls: '' },
+    { value: s.total_records.toLocaleString(), label: 'Total records',       cls: '' },
+  ];
+
+  document.getElementById('stats-sites').innerHTML = siteItems.map(i => `
+    <div class="stat">
+      <div class="stat-value ${i.cls}">${i.value}</div>
+      <div class="stat-label">${i.label}</div>
+    </div>
+  `).join('');
+
+  // Reach group — only if traffic data present
+  if (s.peak_partisan_visits) {
+    document.getElementById('stats-reach-group').style.display = '';
+    const coverage = s.latest_traffic_coverage || 0;
+    const latestFootnote = `${s.latest_date} · based on ${coverage} sites with DAP data`;
+    const peakFootnote = `${s.peak_partisan_date} · based on ${coverage} sites with DAP data`;
+
+    const reachItems = [
+      {
+        value: fmtVisits(s.peak_partisan_visits),
+        label: 'Peak daily visits',
+        cls: 'partisan',
+        footnote: peakFootnote,
+      },
+      {
+        value: s.peak_partisan_reach_pct + '%',
+        label: 'Of tracked traffic at peak',
+        cls: 'partisan',
+        footnote: s.peak_partisan_date,
+      },
+      {
+        value: fmtVisits(s.latest_partisan_visits),
+        label: 'Current daily visits',
+        cls: 'partisan',
+        footnote: latestFootnote,
+      },
+      {
+        value: s.latest_partisan_reach_pct + '%',
+        label: 'Of tracked traffic now',
+        cls: 'partisan',
+        footnote: s.latest_date,
+      },
+    ];
+
+    // 5th KPI: cumulative estimate — only if field present
+    if (s.total_partisan_visits_estimated) {
+      reachItems.push({
+        value: fmtVisits(s.total_partisan_visits_estimated),
+        label: 'Est. total visits (Oct–Feb)',
+        cls: 'partisan',
+        footnote: 'Oct 12, 2025 – Feb 8, 2026 · partisan at consecutive snapshots · see methodology',
+      });
+    }
+
+    document.getElementById('stats-reach').innerHTML = reachItems.map(i => `
+      <div class="stat">
+        <div class="stat-value ${i.cls}">${i.value}</div>
+        <div class="stat-label">${i.label}</div>
+        <div class="stat-footnote">${i.footnote}</div>
+      </div>
+    `).join('');
+  }
+}
+
+function buildAnnotations(labels, events) {
+  const annotations = {};
+  events.forEach((evt, i) => {
+    const idx = labels.indexOf(evt.chart_position);
+    if (idx === -1) return;
+    annotations['event' + i] = {
+      type: 'line',
+      xMin: idx,
+      xMax: idx,
+      borderColor: '#e6a817',
+      borderWidth: 2,
+      borderDash: [5, 4],
+      label: {
+        display: true,
+        content: '①',
+        position: 'end',
+        yAdjust: -10,
+        backgroundColor: 'transparent',
+        color: '#e6a817',
+        font: { size: 13, weight: '700' },
+        borderWidth: 0,
+        padding: 0,
+      },
+    };
+  });
+  return annotations;
+}
+
+function renderChart(ts, mode) {
+  const canvas = document.getElementById('chart');
+
+  // Destroy via our reference, or via Chart.js registry if orphaned
+  if (chartInstance) {
+    chartInstance.destroy();
+    chartInstance = null;
+  }
+  const existing = Chart.getChart(canvas);
+  if (existing) existing.destroy();
+
+  const ctx = canvas.getContext('2d');
+
+  const annotations = (mode !== 'cumulative' && mode !== 'daily') ? buildAnnotations(ts.labels, notableEvents) : {};
+
+  if (mode === 'sites') {
+    document.getElementById('chart-note').textContent = '';
+    chartInstance = new Chart(ctx, {
+      type: 'line',
+      data: {
+        labels: ts.labels,
+        datasets: [
+          {
+            label: 'Partisan',
+            data: ts.agency_partisan,
+            borderColor: '#c0392b',
+            backgroundColor: 'rgba(192,57,43,0.08)',
+            borderWidth: 2,
+            pointRadius: 4,
+            tension: 0.3,
+            fill: true,
+          },
+          {
+            label: 'Neutral',
+            data: ts.agency_neutral,
+            borderColor: '#2c7a4b',
+            backgroundColor: 'rgba(44,122,75,0.06)',
+            borderWidth: 2,
+            pointRadius: 4,
+            tension: 0.3,
+            fill: true,
+          },
+          {
+            label: 'Unknown / blocked',
+            data: ts.agency_unknown,
+            borderColor: '#aaa',
+            backgroundColor: 'rgba(170,170,170,0.06)',
+            borderWidth: 1.5,
+            pointRadius: 3,
+            tension: 0.3,
+            borderDash: [4, 3],
+            fill: true,
+          },
+        ],
+      },
+      options: {
+        responsive: true,
+        maintainAspectRatio: false,
+        interaction: { mode: 'index', intersect: false },
+        plugins: {
+          legend: { position: 'top', labels: { font: { size: 12 }, boxWidth: 14 } },
+          tooltip: { padding: 10 },
+          annotation: { annotations },
+        },
+        scales: {
+          y: {
+            beginAtZero: true,
+            title: { display: true, text: 'Sites', font: { size: 11 }, color: '#888' },
+            grid: { color: '#f0f0f0' },
+            ticks: { font: { size: 11 } },
+          },
+          x: {
+            grid: { display: false },
+            ticks: { font: { size: 11 } },
+          },
+        },
+      },
+    });
+  } else if (mode === 'traffic') {
+    // Traffic % view
+    document.getElementById('chart-note').textContent =
+      'Unknown/blocked sites are excluded from visit data — they returned no content and have no measurable traffic.';
+    chartInstance = new Chart(ctx, {
+      type: 'line',
+      data: {
+        labels: ts.labels,
+        datasets: [
+          {
+            label: 'Partisan reach %',
+            data: ts.agency_partisan_reach_pct,
+            borderColor: '#c0392b',
+            backgroundColor: 'rgba(192,57,43,0.1)',
+            borderWidth: 2.5,
+            pointRadius: 5,
+            tension: 0.3,
+            fill: true,
+          },
+        ],
+      },
+      options: {
+        responsive: true,
+        maintainAspectRatio: false,
+        interaction: { mode: 'index', intersect: false },
+        plugins: {
+          legend: { position: 'top', labels: { font: { size: 12 }, boxWidth: 14 } },
+          tooltip: {
+            padding: 10,
+            callbacks: {
+              label: ctx => ` ${ctx.parsed.y}% of tracked traffic`,
+            },
+          },
+          annotation: { annotations },
+        },
+        scales: {
+          y: {
+            min: 0,
+            max: 10,
+            title: { display: true, text: '% of tracked traffic', font: { size: 11 }, color: '#888' },
+            grid: { color: '#f0f0f0' },
+            ticks: {
+              font: { size: 11 },
+              callback: v => v + '%',
+            },
+          },
+          x: {
+            grid: { display: false },
+            ticks: { font: { size: 11 } },
+          },
+        },
+      },
+    });
+  } else if (mode === 'daily') {
+    const govPoints = (ts.daily_gov_totals || []).map(e => ({ x: e.date, y: e.rolling_avg_7d }));
+
+    const hasGov = govPoints.length > 0;
+    document.getElementById('chart-note').textContent = hasGov
+      ? 'Estimated daily visits to partisan agency sites. Dark bars = snapshot days (sites classified on that date). Light bars = interpolated (partisan status extrapolated from surrounding snapshots). Gray line = 7-day rolling average of total tracked .gov traffic (named domains only). Partisan visits peaked at ~8% of total .gov traffic before Nov 13, dropped to ~3% at the Nov 13 rollback, then rebounded to 4–7% in Jan–Feb. Shaded region: no snapshot data available for Nov 13, 2025 – Jan 29, 2026.'
+      : 'Estimated daily visits to partisan agency sites. Dark bars = snapshot days (sites classified on that date). Light bars = interpolated (partisan status extrapolated from surrounding snapshots). Shaded region: no snapshot data available for Nov 13, 2025 – Jan 29, 2026.';
+
+    const points = ts.cumulative_partisan_visits.map(e => ({ x: e.date, y: e.daily }));
+
+    const bgColors = points.map(p =>
+      SNAPSHOT_DATES.has(p.x) ? 'rgba(192,57,43,0.85)' : 'rgba(192,57,43,0.30)'
+    );
+    const borderColors = points.map(p =>
+      SNAPSHOT_DATES.has(p.x) ? 'rgba(150,40,30,0.9)' : 'rgba(150,40,30,0.35)'
+    );
+
+    const datasets = [
+      {
+        type: 'bar',
+        label: 'Est. daily partisan visits',
+        data: points,
+        backgroundColor: bgColors,
+        borderColor: borderColors,
+        borderWidth: 1,
+        barPercentage: 0.9,
+        categoryPercentage: 1.0,
+        order: 0,
+      },
+    ];
+    if (hasGov) {
+      datasets.push({
+        type: 'line',
+        label: 'Total .gov traffic (7-day avg)',
+        data: govPoints,
+        borderColor: 'rgba(150,150,150,0.6)',
+        borderWidth: 2,
+        pointRadius: 0,
+        tension: 0.3,
+        fill: false,
+        yAxisID: 'y2',
+        order: 1,
+      });
+    }
+
+    chartInstance = new Chart(ctx, {
+      type: 'bar',
+      data: { datasets },
+      options: {
+        responsive: true,
+        maintainAspectRatio: false,
+        interaction: { mode: 'index', intersect: false },
+        plugins: {
+          legend: { display: false },
+          tooltip: {
+            callbacks: {
+              label: ctx => {
+                if (ctx.dataset.type === 'line') return null;
+                const dateStr = ctx.raw?.x || '';
+                const isSnap = SNAPSHOT_DATES.has(dateStr);
+                const isRollback = dateStr === '2025-11-13';
+                const tag = isSnap
+                  ? (isRollback ? 'snapshot day · shutdown rollback' : 'snapshot day')
+                  : 'estimated';
+                return ` ${fmtVisitsFull(ctx.parsed.y)} partisan visits · ${tag}`;
+              },
+              afterBody: ctx => {
+                const dateStr = ctx[0]?.raw?.x || '';
+                const entry = (timeSeriesData.daily_gov_totals || []).find(e => e.date === dateStr);
+                if (!entry) return [];
+                return [
+                  `  Total .gov traffic (today): ~${fmtVisits(entry.total)}`,
+                  `  Total .gov traffic (7d avg): ~${fmtVisits(entry.rolling_avg_7d)}`,
+                ];
+              },
+            },
+          },
+          annotation: { annotations: buildCumulativeAnnotations() },
+        },
+        scales: {
+          y: {
+            title: { display: true, text: 'Est. daily visits', font: { size: 11 }, color: '#888' },
+            grid: { color: '#f0f0f0' },
+            ticks: {
+              font: { size: 11 },
+              callback: v => {
+                if (v >= 1e6) return (v % 1e6 === 0 ? (v / 1e6) + 'M' : (v / 1e6).toFixed(1) + 'M');
+                if (v >= 1e3) return Math.round(v / 1e3) + 'K';
+                return v;
+              },
+            },
+          },
+          x: {
+            type: 'time',
+            min: '2025-10-11',
+            max: '2026-02-09',
+            offset: false,
+            time: { unit: 'month', displayFormats: { month: 'MMM yyyy' } },
+            grid: { display: false },
+            ticks: { font: { size: 11 } },
+          },
+          y2: {
+            position: 'right',
+            display: false,
+            grid: { display: false },
+          },
+        },
+      },
+    });
+  } else if (mode === 'cumulative') {
+    document.getElementById('chart-note').textContent =
+      'Running total of estimated daily visits to partisan agency sites. Shaded region: no snapshot data available for Nov 13, 2025 – Jan 29, 2026 — visits extrapolated from surrounding snapshots. Dashed lines mark notable dates within the gap. Sites with no DAP data excluded.';
+
+    const points = ts.cumulative_partisan_visits.map(e => ({ x: e.date, y: e.cumulative }));
+
+    chartInstance = new Chart(ctx, {
+      type: 'line',
+      data: {
+        datasets: [{
+          label: 'Cumulative partisan visits (est.)',
+          data: points,
+          borderColor: '#c0392b',
+          backgroundColor: 'rgba(192,57,43,0.10)',
+          borderWidth: 2,
+          pointRadius: 0,
+          tension: 0.2,
+          fill: true,
+        }],
+      },
+      options: {
+        responsive: true,
+        maintainAspectRatio: false,
+        interaction: { mode: 'index', intersect: false },
+        plugins: {
+          legend: { display: false },
+          tooltip: {
+            callbacks: {
+              label: ctx => ` ${fmtVisits(ctx.parsed.y)} cumulative visits`,
+            },
+          },
+          annotation: { annotations: buildCumulativeAnnotations() },
+        },
+        scales: {
+          y: {
+            title: { display: true, text: 'Cumulative estimated visits', font: { size: 11 }, color: '#888' },
+            grid: { color: '#f0f0f0' },
+            ticks: {
+              font: { size: 11 },
+              callback: v => {
+                if (v >= 1e6) return (v % 1e6 === 0 ? (v / 1e6) + 'M' : (v / 1e6).toFixed(1) + 'M');
+                if (v >= 1e3) return Math.round(v / 1e3) + 'K';
+                return v;
+              },
+            },
+          },
+          x: {
+            type: 'time',
+            min: '2025-10-12',
+            max: '2026-02-08',
+            time: {
+              unit: 'month',
+              displayFormats: { month: 'MMM yyyy' },
+            },
+            grid: { display: false },
+            ticks: { font: { size: 11 } },
+          },
+        },
+      },
+    });
+  }
+}
+
+function buildCumulativeAnnotations() {
+  return {
+    // 77-day gap shaded band (no snapshot Nov 13 – Jan 29)
+    gapBand: {
+      type: 'box',
+      xMin: '2025-11-13',
+      xMax: '2026-01-29',
+      backgroundColor: 'rgba(0,0,0,0.04)',
+      borderWidth: 0,
+      label: { display: false },
+    },
+    // Shutdown rollback line
+    shutdown: {
+      type: 'line',
+      xMin: '2025-11-13',
+      xMax: '2025-11-13',
+      borderColor: '#e6a817',
+      borderWidth: 2,
+      borderDash: [5, 4],
+      label: {
+        display: true,
+        content: '①',
+        position: 'end',
+        yAdjust: -10,
+        backgroundColor: 'transparent',
+        color: '#e6a817',
+        font: { size: 13, weight: '700' },
+        borderWidth: 0,
+        padding: 0,
+      },
+    },
+    // Jan 6 anniversary — line only, label as separate label annotation
+    jan6: {
+      type: 'line',
+      xMin: '2026-01-06',
+      xMax: '2026-01-06',
+      borderColor: '#bbb',
+      borderWidth: 1,
+      borderDash: [3, 3],
+      label: { display: false },
+    },
+    jan6Label: {
+      type: 'label',
+      xValue: '2026-01-06',
+      yValue: 'max',
+      xAdjust: 4,
+      yAdjust: 14,
+      content: 'Jan 6 anniversary',
+      backgroundColor: 'rgba(255,255,255,0.85)',
+      color: '#888',
+      font: { size: 9 },
+      borderWidth: 0,
+      padding: 2,
+      textAlign: 'left',
+      position: 'start',
+    },
+    // Jan 20 inauguration anniversary — line only, label as separate label annotation
+    jan20: {
+      type: 'line',
+      xMin: '2026-01-20',
+      xMax: '2026-01-20',
+      borderColor: '#bbb',
+      borderWidth: 1,
+      borderDash: [3, 3],
+      label: { display: false },
+    },
+    jan20Label: {
+      type: 'label',
+      xValue: '2026-01-20',
+      yValue: 'max',
+      xAdjust: 4,
+      yAdjust: 32,
+      content: 'Inauguration anniversary',
+      backgroundColor: 'rgba(255,255,255,0.85)',
+      color: '#888',
+      font: { size: 9 },
+      borderWidth: 0,
+      padding: 2,
+      textAlign: 'left',
+      position: 'start',
+    },
+  };
+}
+
+function switchChart(mode) {
+  chartMode = mode;
+  document.getElementById('toggle-sites').classList.toggle('active', mode === 'sites');
+  document.getElementById('toggle-traffic').classList.toggle('active', mode === 'traffic');
+  document.getElementById('toggle-daily').classList.toggle('active', mode === 'daily');
+  document.getElementById('toggle-cumulative').classList.toggle('active', mode === 'cumulative');
+  document.getElementById('daily-legend').style.display = mode === 'daily' ? 'flex' : 'none';
+
+  if (mode === 'traffic' && !timeSeriesData.agency_partisan_reach_pct) return;
+  if (mode === 'daily' && !timeSeriesData.cumulative_partisan_visits?.length) return;
+  if (mode === 'cumulative' && !timeSeriesData.cumulative_partisan_visits?.length) return;
+  renderChart(timeSeriesData, mode);
+}
+
+function renderNotableCallouts(events) {
+  const container = document.getElementById('notable-callouts');
+  if (!events || !events.length) return;
+  container.innerHTML = events.map((evt, i) => {
+    const marker = ['①','②','③'][i] || (i+1);
+    return `
+    <div class="notable-callout">
+      <strong>${marker} ${escHtml(evt.label)}</strong>
+      ${escHtml(evt.callout)}
+      <a href="#cards" onclick="preFilterCards('${escHtml(evt.filter_date)}')" style="margin-left:0.5rem">
+        View affected sites →
+      </a>
+    </div>`;
+  }).join('');
+}
+
+function preFilterCards(dateLabel) {
+  // Find the raw date key that matches this label
+  const card = allCards.find(c => {
+    const snap = c.date;
+    // snap is like "2025-11-13-am", label is "Nov 13, 2025 AM"
+    // The date filter uses the raw snap key as option value
+    return snap === dateLabel || formatSnapLabel(snap) === dateLabel;
+  });
+  if (!card) return;
+
+  // Set date filter to the raw snap key
+  const sel = document.getElementById('date-filter');
+  sel.value = card.date;
+  // Also reset category to all so partisan cards from all categories show
+  document.getElementById('category-filter').value = '';
+  applyFilters();
+}
+
+// Maps a raw snapshot key like "2025-11-13-am" to its display label
+// by scanning the date filter options
+function formatSnapLabel(snapKey) {
+  const sel = document.getElementById('date-filter');
+  for (const opt of sel.options) {
+    if (opt.value === snapKey) return opt.text;
+  }
+  return snapKey;
+}
+
+function renderCards(cards) {
+  allCards = cards;
+
+  // Populate date filter using raw snap key as value, display label as text
+  const sel = document.getElementById('date-filter');
+  const seenDates = new Set();
+  cards.forEach(c => {
+    if (!seenDates.has(c.date)) {
+      seenDates.add(c.date);
+    }
+  });
+  // Sort descending
+  [...seenDates].sort().reverse().forEach(d => {
+    const opt = document.createElement('option');
+    opt.value = d;
+    opt.textContent = snapLabel(d);
+    sel.appendChild(opt);
+  });
+
+  sel.addEventListener('change', applyFilters);
+  document.getElementById('search').addEventListener('input', applyFilters);
+  document.getElementById('category-filter').addEventListener('change', applyFilters);
+  document.getElementById('sort-filter').addEventListener('change', applyFilters);
+  document.getElementById('load-more').addEventListener('click', showMore);
+
+  document.getElementById('category-filter').value = 'agency';
+  applyFilters();
+}
+
+// Convert raw snap key to human label (matches SNAPSHOT_LABELS in build_site.py)
+function snapLabel(key) {
+  const map = {
+    '2025-10-12':    'Oct 12, 2025',
+    '2025-11-06':    'Nov 6, 2025',
+    '2025-11-13-am': 'Nov 13, 2025 AM',
+    '2025-11-13-pm': 'Nov 13, 2025 PM',
+    '2026-01-29':    'Jan 29, 2026',
+    '2026-01-30':    'Jan 30, 2026',
+    '2026-01-30-pm': 'Jan 30, 2026 PM',
+    '2026-01-31-am': 'Jan 31, 2026 AM',
+    '2026-02-01':    'Feb 1, 2026',
+    '2026-02-02':    'Feb 2, 2026',
+    '2026-02-03':    'Feb 3, 2026',
+    '2026-02-04':    'Feb 4, 2026',
+    '2026-02-08':    'Feb 8, 2026',
+  };
+  return map[key] || key;
+}
+
+function applyFilters() {
+  const query    = document.getElementById('search').value.toLowerCase();
+  const date     = document.getElementById('date-filter').value;
+  const category = document.getElementById('category-filter').value;
+  const sortMode = document.getElementById('sort-filter').value;
+
+  let f = allCards.filter(c => {
+    const matchDate     = !date     || c.date === date;
+    const matchCategory = !category || c.category === category;
+    const matchText     = !query    ||
+      c.url.toLowerCase().includes(query) ||
+      (c.rationale || '').toLowerCase().includes(query);
+    return matchDate && matchCategory && matchText;
+  });
+
+  if (sortMode === 'traffic') {
+    if (date) {
+      // Within a specific date: sort by visits for that snapshot, no-data to bottom
+      f.sort((a, b) => (b.visits || 0) - (a.visits || 0));
+    } else {
+      // No date filter: sort by highest visit count across all snapshots, no-data to bottom
+      // Build max-visits-per-url map
+      const maxVisits = {};
+      allCards.forEach(c => {
+        if (c.visits) maxVisits[c.url] = Math.max(maxVisits[c.url] || 0, c.visits);
+      });
+      f.sort((a, b) => (maxVisits[b.url] || 0) - (maxVisits[a.url] || 0));
+    }
+  } else {
+    // Newest first
+    f.sort((a, b) => b.date.localeCompare(a.date));
+  }
+
+  filtered = f;
+  shown = 0;
+  document.getElementById('cards').innerHTML = '';
+  showMore();
+  document.getElementById('cards-count').textContent =
+    `${filtered.length} record${filtered.length !== 1 ? 's' : ''}`;
+}
+
+function showMore() {
+  const batch = filtered.slice(shown, shown + PAGE_SIZE);
+  const container = document.getElementById('cards');
+  batch.forEach(c => {
+    const div = document.createElement('div');
+    div.className = 'card';
+    const categoryLabel = { congressional: 'Congressional', archive: 'Archive' }[c.category] || '';
+    const categoryBadge = categoryLabel
+      ? `<span class="badge" style="background:#f0f0f0;color:#666;margin-left:0.4rem">${categoryLabel}</span>`
+      : '';
+    const quoteHtml = c.partisan_quote
+      ? `<div class="card-quote">${escHtml(c.partisan_quote)}</div>`
+      : '';
+    const visitsHtml = c.visits
+      ? `<div class="card-visits">${fmtVisitsFull(c.visits)} daily visits</div>`
+      : '';
+    div.innerHTML = `
+      <div class="card-url">
+        <a href="${c.url}" target="_blank" rel="noopener">${c.url}</a>${categoryBadge}
+      </div>
+      <div class="card-meta">${snapLabel(c.date)}</div>
+      ${visitsHtml}
+      <div class="card-rationale">${escHtml(c.rationale)}</div>
+      ${quoteHtml}
+    `;
+    container.appendChild(div);
+  });
+  shown += batch.length;
+  document.getElementById('load-more').style.display =
+    shown < filtered.length ? 'block' : 'none';
+}
+
+function renderFlips(flips) {
+  const tbody = document.getElementById('flips-body');
+  if (!flips.length) {
+    tbody.innerHTML = '<tr><td colspan="4" style="color:#888;padding:1rem">No label changes detected yet.</td></tr>';
+    return;
+  }
+  tbody.innerHTML = flips.map(f => `
+    <tr>
+      <td><a href="${f.url}" target="_blank" rel="noopener">${f.url}</a></td>
+      <td>
+        <span class="badge ${f.from_label}">${f.from_label}</span>
+        <span class="arrow">→</span>
+        <span class="badge ${f.to_label}">${f.to_label}</span>
+      </td>
+      <td>${f.from_date}</td>
+      <td>${f.to_date}</td>
+    </tr>
+  `).join('');
+}
+
+function escHtml(s) {
+  if (!s) return '';
+  return s.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+}
+
+init();
+</script>
+
+</body>
+</html>

@@ -44,6 +44,7 @@ docker compose up -d
 | Apply schema migrations | `docker compose --profile tools run --rm tools python tools/migrate.py` |
 | Refresh dashboard views | `docker compose run --rm scheduler python tools/refresh_views.py` |
 | Export JSONL | `docker compose --profile tools run --rm tools python tools/export_jsonl.py --model google/gemma-4-31b-it --from 2026-12-01 --to 2026-12-31` |
+| Serve the site locally (http://localhost:8080) | `docker compose --profile web up -d web` |
 | Logs | `docker compose logs -f --tail 100 scraper-worker-1` |
 | Backups | [`ops/backup/README.md`](ops/backup/README.md) |
 

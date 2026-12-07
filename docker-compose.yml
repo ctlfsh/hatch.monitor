@@ -128,6 +128,15 @@ services:
       - ./db:/app/db:ro
     working_dir: /app
 
+  web:
+    image: nginx:alpine
+    profiles: ["web"]
+    restart: unless-stopped
+    volumes:
+      - ./web/site:/usr/share/nginx/html:ro
+    ports:
+      - "127.0.0.1:8080:80"
+
   pgweb:
     image: sosedoff/pgweb
     profiles: ["tools"]
