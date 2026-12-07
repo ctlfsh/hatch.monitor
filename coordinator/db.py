@@ -301,10 +301,11 @@ async def record_sentiment_failure(
 
 ATTEMPTS_CTE = """
     attempts AS (
-        SELECT cycle_started_at, url_id, scraped_by, true AS ok
+        SELECT cycle_started_at, url_id, scraped_by, true AS ok, false AS blocked
           FROM scrape_observations WHERE cycle_started_at IS NOT NULL
         UNION ALL
-        SELECT cycle_started_at, url_id, scraped_by, false AS ok
+        SELECT cycle_started_at, url_id, scraped_by, false AS ok,
+               (error LIKE 'blocked:%' OR error IN ('HTTP 401', 'HTTP 403', 'HTTP 429')) AS blocked
           FROM scrape_results WHERE text_hash IS NULL AND cycle_started_at IS NOT NULL
     )"""
 
@@ -339,39 +340,44 @@ async def get_status(
             this_run_row = await conn.fetchrow(f"""
                 WITH {ATTEMPTS_CTE},
                 resolved AS (
-                    SELECT url_id, bool_or(ok) AS has_success
+                    SELECT url_id, bool_or(ok) AS has_success, bool_or(blocked) AS any_blocked
                     FROM attempts WHERE cycle_started_at = $1 GROUP BY url_id
                 )
                 SELECT
                     COUNT(*)                                AS total,
                     COUNT(*) FILTER (WHERE has_success)     AS good,
-                    COUNT(*) FILTER (WHERE NOT has_success) AS failed
+                    COUNT(*) FILTER (WHERE NOT has_success) AS failed,
+                    COUNT(*) FILTER (WHERE NOT has_success AND any_blocked) AS blocked
                 FROM resolved
             """, cycle_started_at)
             this_run = {
                 'total':  this_run_row['total'],
                 'good':   this_run_row['good'],
                 'failed': this_run_row['failed'],
+                'blocked': this_run_row['blocked'],
             }
         else:
-            this_run = {'total': 0, 'good': 0, 'failed': 0}
+            this_run = {'total': 0, 'good': 0, 'failed': 0, 'blocked': 0}
 
         all_time_row = await conn.fetchrow(f"""
             WITH {ATTEMPTS_CTE},
             resolved AS (
-                SELECT cycle_started_at, url_id, bool_or(ok) AS has_success
+                SELECT cycle_started_at, url_id, bool_or(ok) AS has_success,
+                       bool_or(blocked) AS any_blocked
                 FROM attempts GROUP BY cycle_started_at, url_id
             )
             SELECT
                 COUNT(*)                                AS total,
                 COUNT(*) FILTER (WHERE has_success)     AS good,
-                COUNT(*) FILTER (WHERE NOT has_success) AS failed
+                COUNT(*) FILTER (WHERE NOT has_success) AS failed,
+                COUNT(*) FILTER (WHERE NOT has_success AND any_blocked) AS blocked
             FROM resolved
         """)
         all_time = {
             'total':  all_time_row['total'],
             'good':   all_time_row['good'],
             'failed': all_time_row['failed'],
+            'blocked': all_time_row['blocked'],
         }
 
         sentiment_total = await conn.fetchval("SELECT COUNT(*) FROM sentiment_runs")

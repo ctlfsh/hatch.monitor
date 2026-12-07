@@ -541,6 +541,7 @@
 
     .stat-sub-good   { color: #2c7a4b; }
     .stat-sub-failed { color: #c0392b; }
+    .stat-sub-blocked { color: #b7791f; }
 
     footer {
       text-align: center;
@@ -586,6 +587,7 @@
         <div class="stat-sub">
           <span class="stat-sub-good"   id="stat-thisrun-good"></span>
           <span class="stat-sub-failed" id="stat-thisrun-failed"></span>
+          <span class="stat-sub-blocked" id="stat-thisrun-blocked"></span>
         </div>
       </div>
       <div class="status-stat">
@@ -594,6 +596,7 @@
         <div class="stat-sub">
           <span class="stat-sub-good"   id="stat-alltime-good"></span>
           <span class="stat-sub-failed" id="stat-alltime-failed"></span>
+          <span class="stat-sub-blocked" id="stat-alltime-blocked"></span>
         </div>
       </div>
       <div class="status-stat">
@@ -964,6 +967,8 @@
         tr.good > 0 ? `● good ${tr.good.toLocaleString()}` : '';
       document.getElementById('stat-thisrun-failed').textContent =
         tr.failed > 0 ? `● failed ${tr.failed.toLocaleString()}` : '';
+      document.getElementById('stat-thisrun-blocked').textContent =
+        tr.blocked > 0 ? `  of which blocked by site ${tr.blocked.toLocaleString()}` : '';
 
       const at = d.all_time || {total: 0, good: 0, failed: 0};
       document.getElementById('stat-scraped-alltime').textContent =
@@ -972,6 +977,8 @@
         at.good > 0 ? `● good ${at.good.toLocaleString()}` : '';
       document.getElementById('stat-alltime-failed').textContent =
         at.failed > 0 ? `● failed ${at.failed.toLocaleString()}` : '';
+      document.getElementById('stat-alltime-blocked').textContent =
+        at.blocked > 0 ? `  of which blocked by site ${at.blocked.toLocaleString()}` : '';
 
       document.getElementById('stat-classified').textContent =
         d.sentiment_runs.total.toLocaleString();

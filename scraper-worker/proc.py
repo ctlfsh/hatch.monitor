@@ -66,11 +66,16 @@ def _kill_tree(p: BaseProcess) -> None:
     p.join()
 
 
+BLOCKED_STATUSES = frozenset({401, 403, 429})
+
+
 def classify_outcome(fetch_error: str | None, status_code: int | None,
                      word_count: int, load_timed_out: bool) -> tuple[str | None, str | None]:
     """Return (error, warning). error is not None → stored as an error row and retried."""
     if fetch_error:
         return fetch_error, None
+    if status_code in BLOCKED_STATUSES:
+        return f"blocked: HTTP {status_code}", None
     if status_code is not None and status_code >= 400:
         return f"HTTP {status_code}", None
     if word_count == 0:
