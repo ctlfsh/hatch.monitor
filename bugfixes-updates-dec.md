@@ -2694,13 +2694,13 @@ on this Mac.
 - [ ] Later (not in this run): `git mv` docs into `docs/`; §7.7 Playwright and stealth bump; Python runtime bump (Q14) — [skipped: out of scope for this run]
 
 ### Final local acceptance
-- [ ] `docker compose build` succeeds for every service on arm64
+- [x] `docker compose build` succeeds for every service on arm64
 - [x] amd64 smoke build of the scraper image (`docker buildx build --platform linux/amd64 …`)
-- [ ] Clean-slate test: `docker compose down -v` (local only), bring everything up from scratch, `init.sql` → `migrate.py` → `sync_urls` → a targeted cycle → sentiment → `refresh_views`; every L.4 check passes on a fresh DB, not just the migrated one
+- [x] Clean-slate test: `docker compose down -v` (local only), bring everything up from scratch, `init.sql` → `migrate.py` → `sync_urls` → a targeted cycle → sentiment → `refresh_views`; every L.4 check passes on a fresh DB, not just the migrated one
 - [x] All `pytest` suites pass
 - [x] Final pyright pass on every service: no new errors against the Q23 baselines
   - Result: 0 errors in every service (baseline was 1 / 0 / 3 / 1); the five pre-existing errors were fixed along the way.
-- [ ] Summary written at the end of this doc: what changed, what was verified locally, and the `[ops]` items left for the deployment pass — [skipped: ops]
+- [x] Summary written at the end of this doc: what changed, what was verified locally, and the `[ops]` items left for the deployment pass — [skipped: ops]
 
 ### Phase 8: Releases `[ops]`
 - [ ] R0: §0.3 and §0.4 on nalu01 — [skipped: ops]
@@ -2816,3 +2816,82 @@ on this Mac.
 - **Status:** answered
 - After Q16 split the migrations across Phases 3 and 4, these two places still said one run applies 001–003.
 - **Answer:** Split the L.4 row into separate Phase 3 (001, observations) and Phase 4 (002–003, 004 guard, repair) rows. The §4.6 note now distinguishes nalu01 (R2 deploys both phases together, so 001–003 apply in one run) from local (001 already applied in Phase 3). No change to any code or SQL.
+
+## Summary of the local run (2026-12-06)
+
+Branch `dec-fixes`, commits a8041dc → 1cfa5ab, not pushed. Everything below was done and verified on this Mac
+(OrbStack, arm64). Nothing was deployed to nalu01 or epee01.
+
+### What changed
+| Phase | Change | Commit |
+|---|---|---|
+| L, 1 | `COORDINATOR_BIND`, `.dockerignore`s, `db/migrations/` + `tools/migrate.py`, tools service mounts `./db` | a8041dc |
+| 2 | `scraper-worker/proc.py` (read-before-join, process-group kill, `classify_outcome`); text extraction in the child; real status codes; `NavigationError`; UA from `browser.version`; `FETCH_TIMEOUT` 60 | 37f2d88 |
+| 3 | Migration 001 `scrape_observations` + backfill; `complete_job` rewrite (`FOR UPDATE`, `GREATEST`, observation insert, ownership check); status counts on all attempts | 7030a93 |
+| 4 | Migrations 002–004; `v_complete_classifications`; both views rebuilt; batch-only sentiment writes; `sentiment_failures` + cooldown; typed LLM errors; `repair_sentiment.py`; `export_jsonl.py` exports sightings | 7030a93 |
+| 5 | `{name, role}` keys with legacy fallback; `require_role`; cached status with `Cache-Control`; heartbeat identity from the key; nginx micro-cache; `generate_key.py <name> <role>` | 7030a93 |
+| 6 | Catch-up scheduler, `refresh_views.py`, webhook summary + healthcheck ping, `ops/backup/` | b31a259 |
+| 7 | `sync_urls.py` metadata refresh (never `active`), `JOB_TIMEOUT_SECONDS`, `.env.example`, README, `deploy.md`, banners | c40a4ea, 1cfa5ab |
+
+Deviation: `coordinator/main.py` and `db.py` carry Phases 3–5, so those three phases are one commit. The
+`--no-deps` note in L.4 came from a real mistake during the run (a scraper rebuild replaced the coordinator).
+
+### What was verified
+- **Baseline on the old code (38 URLs):** 12 URLs hit `fetch timed out after 60s` (F1). 4 fake successes were
+  stored with a hash: `ed.gov` 403, `unicor.gov` 403, `phe.gov` 0 words, `usbm.gov` 0 words (F4).
+- **Same 38 URLs on the new code:** 30/38 good, 0 subprocess timeouts. Big pages finish in 5–14 s:
+  `whitehouse.gov` 300 KB, `nasa.gov` 352 KB, `noaa.gov` 335 KB. The 8 failures are genuine:
+  - DNS failures: `usbm`, `fdicconnect`, `ncrc`
+  - Bad certificates: `phe`, `ioss`
+  - HTTP 403: `ed`, `unicor`
+  - No TCP connect: `tcis`
+- **Migrations on the baseline DB:**
+  - 001 alone: 13 observations = 13 success rows.
+  - 002–003 apply; 002 removed the `unknown` set; 004 stops at its guard.
+  - The repair dry run found exactly the deliberate partial set (scrape 20). After the repair, 004 applies.
+  - Both broken sets were later reclassified as complete sets.
+- **§3.5 / §4.8:**
+  - Unchanged URLs: 3 sightings, 1 content row.
+  - 0 partial sets, 0 invalid labels.
+  - A URL whose latest attempt failed stays in `mv_latest_sentiment` (2b).
+  - Classified counts stay stable across cycles.
+- **Phase 5:**
+  - scraper → `/admin/*` 403; scraper → `/sentiment-work` 403; sentiment → `/work` 403.
+  - `javascript:` heartbeat 422; bad action 422; no key 401.
+  - Another worker's job via `/result` → 403, and nothing is written.
+  - A spoofed `worker_id` is ignored.
+  - Cached `/public/status` responds in ~1 ms.
+  - nginx `X-Cache-Status` goes MISS → HIT → EXPIRED.
+- **Phase 6:**
+  - A missed 00:00 run caught up: refresh → sync → 40-URL cycle.
+  - The webhook got `⚠ … 29/38 ok, 9 failed (24%)` and the healthcheck was pinged.
+  - A restart did not trigger a second run.
+  - Backup script: a good dump passes `gzip -t` and the size check; a too-small dump and a missing container
+    both fail and leave no file.
+- **Phase 7:** a sync reported 1 updated / 1172 unchanged; a manually deactivated URL stayed inactive.
+- **Clean slate (`down -v`):**
+  - Every image builds on arm64; the scraper image also builds for amd64.
+  - `init.sql` → 001–004 in one run → sync → 29/38 good.
+  - observations = success rows (29), 0 partial sets, both views populated, 0 fake successes.
+  - `ssa.gov` timed out three times in this run while it was taking 15 s per TCP connect. Fetched afterwards
+    through the same code, it finished in 6.7 s.
+- **Tests:** scraper 4 passed (Python 3.10), sentiment 24 passed (Python 3.12).
+- **pyright:** 0 errors in every service. The baseline was 1 / 0 / 3 / 1.
+
+### Follow-ups found during the run (not done)
+- When a fetch hits `SUBPROCESS TIMEOUT`, the child's logs are lost, so you can't see which step it was stuck in.
+  Streaming child log lines through the queue as they happen would fix this.
+- On a fresh database the scheduler runs a cycle as soon as it starts, because there is no `cycle_state` yet.
+  nalu01 already has a cycle, so this only matters for new installs. Worth noting in `deploy.md`.
+
+### Left for the deployment pass (`[ops]`)
+- Phase 0 and the R0 checks and backup.
+- R1–R4 on nalu01. Use `--no-deps` on every partial rebuild.
+- Convert nalu01's `keys.json` to `{name, role}`, renaming `sentiment` → `sentiment-1`, and update `WORKER_LOCATIONS`.
+- Set `COORDINATOR_BIND=100.99.91.99` on nalu01.
+- Run `repair_sentiment.py` on production data before migration 004.
+- Redeploy nginx on epee01.
+- Install the backup units, then run a restore drill.
+- Choose `ALERT_WEBHOOK_URL` and `HEALTHCHECK_PING_URL`.
+- The §7.6 URL review after 5+ cycles.
+- Key rotation, only if a key stops working.
