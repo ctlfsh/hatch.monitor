@@ -1,4 +1,5 @@
 import json
+from dataclasses import dataclass
 
 import pytest
 import requests
@@ -115,3 +116,66 @@ def test_5xx_and_network_errors_are_system_errors(client: LLMClient, monkeypatch
 def test_429_retry_after(client: LLMClient, monkeypatch: pytest.MonkeyPatch):
     serve(monkeypatch, FakeResp(429, {}, headers={"Retry-After": "7"}), reply('{"label": "neutral"}'))
     assert client.classify("text").label == "neutral"
+
+
+@dataclass
+class Sent:
+    payload: dict[str, object]
+    headers: dict[str, str]
+    prompt: str
+
+
+def capture(monkeypatch: pytest.MonkeyPatch, content: str) -> list[Sent]:
+    seen: list[Sent] = []
+
+    def post(_url: str, json: dict[str, object], headers: dict[str, str], timeout: int) -> FakeResp:
+        messages = json["messages"]
+        assert isinstance(messages, list)
+        user = messages[1]
+        assert isinstance(user, dict)
+        seen.append(Sent(json, headers, str(user["content"])))
+        return reply(content)
+
+    monkeypatch.setattr(llm.requests, "post", post)
+    return seen
+
+
+@pytest.mark.parametrize("level,label,score", [
+    ("partisan", "partisan", 1.0), ("Promotional", "neutral", 0.5), ("neutral", "neutral", 0.0),
+])
+def test_v2_level_maps_to_label_and_score(monkeypatch: pytest.MonkeyPatch, level: str, label: str, score: float):
+    c = LLMClient("openai", "m", "k", "http://x", prompt_version="v2")
+    capture(monkeypatch, json.dumps({"level": level, "label": "partisan", "partisan_quote": "q"}))
+    r = c.classify("text")
+    assert (r.label, r.score) == (label, score)
+
+
+def test_v2_invalid_level_is_content_error(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setattr(llm.time, "sleep", lambda _s: None)
+    c = LLMClient("openai", "m", "k", "http://x", prompt_version="v2")
+    capture(monkeypatch, '{"level": "spicy"}')
+    with pytest.raises(LLMContentError):
+        c.classify("text")
+
+
+def test_prompt_version_selects_prompt_and_thinking_flag(monkeypatch: pytest.MonkeyPatch):
+    c = LLMClient("openai", "m", "secret", "http://x", prompt_version="v2", thinking=False)
+    seen = capture(monkeypatch, '{"level": "neutral"}')
+    c.classify("hello world")
+    assert seen[0].payload["chat_template_kwargs"] == {"enable_thinking": False}
+    assert "promotional" in seen[0].prompt
+    assert seen[0].headers["Authorization"] == "Bearer secret"
+
+
+def test_defaults_send_no_thinking_flag_and_v1_prompt(monkeypatch: pytest.MonkeyPatch):
+    c = LLMClient("ollama", "m", "", "http://x")
+    seen = capture(monkeypatch, '{"label": "neutral"}')
+    c.classify("hello")
+    assert "chat_template_kwargs" not in seen[0].payload
+    assert seen[0].prompt.startswith("You are a sentiment classifier")
+    assert "Authorization" not in seen[0].headers
+
+
+def test_unknown_prompt_version_rejected():
+    with pytest.raises(ValueError):
+        LLMClient("openai", "m", "", "http://x", prompt_version="v9")
