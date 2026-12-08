@@ -1,4 +1,4 @@
-from proc import classify_outcome, run_in_subprocess
+from proc import classify_outcome, is_browser_error_url, run_in_subprocess
 from tests.helpers import exit_silently, put_payload, sleep_forever
 
 
@@ -29,3 +29,9 @@ def test_classify():
     assert error is not None and error.startswith("empty page")
     assert classify_outcome(None, None, 300, True) == (None, "load event timed out; content may be partial")
     assert classify_outcome(None, 200, 300, False) == (None, None)
+
+
+def test_browser_error_url():
+    assert is_browser_error_url("chrome-error://chromewebdata/")
+    assert is_browser_error_url("about:neterror?e=dnsNotFound")
+    assert not is_browser_error_url("https://esc.gov/")
