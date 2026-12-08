@@ -1,4 +1,5 @@
 import json
+from dataclasses import dataclass
 
 import pytest
 import requests
@@ -115,3 +116,128 @@ def test_5xx_and_network_errors_are_system_errors(client: LLMClient, monkeypatch
 def test_429_retry_after(client: LLMClient, monkeypatch: pytest.MonkeyPatch):
     serve(monkeypatch, FakeResp(429, {}, headers={"Retry-After": "7"}), reply('{"label": "neutral"}'))
     assert client.classify("text").label == "neutral"
+
+
+@dataclass
+class Sent:
+    payload: dict[str, object]
+    headers: dict[str, str]
+    prompt: str
+
+
+def capture(monkeypatch: pytest.MonkeyPatch, content: str) -> list[Sent]:
+    seen: list[Sent] = []
+
+    def post(_url: str, json: dict[str, object], headers: dict[str, str], timeout: int) -> FakeResp:
+        messages = json["messages"]
+        assert isinstance(messages, list)
+        user = messages[1]
+        assert isinstance(user, dict)
+        seen.append(Sent(json, headers, str(user["content"])))
+        return reply(content)
+
+    monkeypatch.setattr(llm.requests, "post", post)
+    return seen
+
+
+@pytest.mark.parametrize("level,label,score", [
+    ("partisan", "partisan", 1.0), ("Promotional", "neutral", 0.5), ("neutral", "neutral", 0.0),
+])
+def test_v2_level_maps_to_label_and_score(monkeypatch: pytest.MonkeyPatch, level: str, label: str, score: float):
+    c = LLMClient("openai", "m", "k", "http://x", prompt_version="v2")
+    capture(monkeypatch, json.dumps({"level": level, "label": "partisan", "partisan_quote": "q"}))
+    r = c.classify("text")
+    assert (r.label, r.score) == (label, score)
+
+
+def test_v2_invalid_level_is_content_error(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setattr(llm.time, "sleep", lambda _s: None)
+    c = LLMClient("openai", "m", "k", "http://x", prompt_version="v2")
+    capture(monkeypatch, '{"level": "spicy"}')
+    with pytest.raises(LLMContentError):
+        c.classify("text")
+
+
+def test_prompt_version_selects_prompt_and_thinking_flag(monkeypatch: pytest.MonkeyPatch):
+    c = LLMClient("openai", "m", "secret", "http://x", prompt_version="v2", thinking=False)
+    seen = capture(monkeypatch, '{"level": "neutral"}')
+    c.classify("hello world")
+    assert seen[0].payload["chat_template_kwargs"] == {"enable_thinking": False}
+    assert "promotional" in seen[0].prompt
+    assert seen[0].headers["Authorization"] == "Bearer secret"
+
+
+def test_defaults_send_no_thinking_flag_and_v1_prompt(monkeypatch: pytest.MonkeyPatch):
+    c = LLMClient("ollama", "m", "", "http://x")
+    seen = capture(monkeypatch, '{"label": "neutral"}')
+    c.classify("hello")
+    assert "chat_template_kwargs" not in seen[0].payload
+    assert seen[0].prompt.startswith("You are a sentiment classifier")
+    assert "Authorization" not in seen[0].headers
+
+
+def test_unknown_prompt_version_rejected():
+    with pytest.raises(ValueError):
+        LLMClient("openai", "m", "", "http://x", prompt_version="v9")
+
+
+def test_check_sample_keeps_short_text_and_samples_long_text():
+    assert llm.check_sample("Down for maintenance.") == "Down for maintenance."
+    long = "a" * 3000 + " middle " + "z" * 3000
+    s = llm.check_sample(long)
+    assert s.startswith("a" * 2000) and s.endswith("z" * 2000) and " [...] " in s and "middle" not in s
+
+
+def test_check_parses_kind(monkeypatch: pytest.MonkeyPatch):
+    c = LLMClient("openai", "m", "k", "http://x")
+    seen = capture(monkeypatch, '{"kind": "Login", "reason": "sign-in form"}')
+    r = c.check("Sign in to continue")
+    assert (r.kind, r.reason) == ("login", "sign-in form")
+    assert "Sign in to continue" in seen[0].prompt and seen[0].payload["max_tokens"] == 256
+
+
+def test_check_invalid_kind_is_content_error(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setattr(llm.time, "sleep", lambda _s: None)
+    c = LLMClient("openai", "m", "k", "http://x")
+    capture(monkeypatch, '{"kind": "spam"}')
+    with pytest.raises(LLMContentError):
+        c.check("x")
+
+
+@pytest.mark.parametrize("thinking,given,expected", [(None, None, 512), (False, None, 512), (True, None, 4096), (True, 2000, 2000)])
+def test_max_tokens_budget(monkeypatch: pytest.MonkeyPatch, thinking: bool | None, given: int | None, expected: int):
+    c = LLMClient("openai", "m", "k", "http://x", thinking=thinking, max_tokens=given)
+    seen = capture(monkeypatch, '{"label": "neutral"}')
+    c.classify("x")
+    assert seen[0].payload["max_tokens"] == expected
+
+
+def test_extract_validates_caps_and_keeps_only_real_quotes(monkeypatch: pytest.MonkeyPatch):
+    c = LLMClient("openai", "m", "k", "http://x", thinking=True)
+    findings: list[object] = [{"quote": "Four  more years!", "type": "Slogan"}, {"quote": "x", "type": "made_up"},
+                              {"quote": "", "type": "party"}, "junk", {"quote": "not on the page", "type": "party"}]
+    findings += [{"quote": f"q{i}", "type": "praise"} for i in range(20)]
+    seen = capture(monkeypatch, json.dumps({"findings": findings}))
+    text = "Four more years! " + " ".join(f"q{i}" for i in range(20))
+    r = c.extract(text, "partisan")
+    assert (r[0].quote, r[0].type) == ("Four  more years!", "slogan")
+    assert len(r) == llm.MAX_FINDINGS - 1
+    assert all(f.quote not in {"x", "not on the page"} for f in r)
+    assert seen[0].payload["chat_template_kwargs"] == {"enable_thinking": False}
+    assert "already been judged partisan" in seen[0].prompt
+
+
+def test_extract_promotional_keeps_only_praise(monkeypatch: pytest.MonkeyPatch):
+    c = LLMClient("openai", "m", "k", "http://x")
+    capture(monkeypatch, json.dumps({"findings": [{"quote": "great job", "type": "praise"},
+                                                  {"quote": "bad guys", "type": "inflammatory"}]}))
+    r = c.extract("great job, bad guys", "promotional")
+    assert [(f.quote, f.type) for f in r] == [("great job", "praise")]
+
+
+def test_check_never_thinks(monkeypatch: pytest.MonkeyPatch):
+    c = LLMClient("openai", "m", "k", "http://x", thinking=True)
+    seen = capture(monkeypatch, '{"kind": "content", "reason": "r"}')
+    c.check("text")
+    assert seen[0].payload["chat_template_kwargs"] == {"enable_thinking": False}
+    assert seen[0].payload["max_tokens"] == 256
