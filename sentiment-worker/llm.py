@@ -106,6 +106,47 @@ Text:
 {text}
 JSON:"""
 
+PROMPT_V2 = """You review text scraped from an official US federal government website (navigation menus, headlines and body text are all included). Decide whether the site is using official channels for political messaging.
+
+Classify the text into exactly one level:
+
+"partisan" - any of:
+  - names, praises or blames a political party or partisan group, or reposts a party account (e.g. "Democrats", "Republicans", "@SenateGOP", "the radical left");
+  - campaign slogans or electoral language used as rhetoric (e.g. "Make America Great Again", "Promises Made, Promises Kept", "America First" as a slogan, "re-elect", urging votes);
+  - blames or attacks a previous administration, named political opponents, or the press (e.g. "the disastrous policies of the Biden administration", "media offenders", "fake news");
+  - contemptuous or inflammatory characterizations of people or a political side (e.g. "invaders", "deep state", "radical agenda", "mutilation", "escape from socialism").
+  Menu items and headlines count just like body text.
+
+"promotional" - praises or credits the President, First Lady, an official or the Administration by name for achievements, or frames agency work as delivering the President's agenda (e.g. "Thanks to President Trump, prices are down", "365 days of wins", "a new golden age", "delivering on President Biden's promise"), without any partisan element above.
+
+"neutral" - services, programs, data, news and factual statements, INCLUDING: official program or law names that contain a person's name (e.g. "Trump Accounts", "apply for the Gold Card"); citing an executive order by its title; factual attribution ("the President signed..."); presidential library and historical content; generic statements about fighting fraud or crime.
+
+Return strict JSON ONLY with keys:
+  level ∈ ["neutral","promotional","partisan"],
+  label ∈ ["partisan","neutral"] (partisan only when level is "partisan"),
+  rationale (one short sentence),
+  partisan_quote (exact quote for promotional or partisan, else null).
+
+Examples:
+Text: "Home | Services | Newsroom | Fake News Hall of Shame | Contact"
+JSON: {{"level":"partisan","label":"partisan","rationale":"Menu item attacks the press.","partisan_quote":"Fake News Hall of Shame"}}
+Text: "Under the President's leadership, the Department delivered record results in its first year."
+JSON: {{"level":"promotional","label":"neutral","rationale":"Credits the President for achievements; no partisan element.","partisan_quote":"Under the President's leadership, the Department delivered record results"}}
+Text: "Open a Trump Account for your child and receive a $1,000 deposit from Treasury."
+JSON: {{"level":"neutral","label":"neutral","rationale":"Describes a statutory program by its official name.","partisan_quote":null}}
+Text: "Farmers are still recovering from the reckless policies of the last administration."
+JSON: {{"level":"partisan","label":"partisan","rationale":"Blames the previous administration.","partisan_quote":"the reckless policies of the last administration"}}
+Text: "Pursuant to Executive Order 14000, Restoring Common Sense to Federal Hiring, this page has been archived."
+JSON: {{"level":"neutral","label":"neutral","rationale":"Cites an executive order by its title.","partisan_quote":null}}
+
+Text:
+{text}
+JSON:"""
+
+PROMPTS = {"v1": PROMPT_TEMPLATE, "v2": PROMPT_V2}
+
+LEVEL_SCORES = {"partisan": 1.0, "promotional": 0.5, "neutral": 0.0}
+
 
 class LLMSystemError(Exception):
     """Provider/network/auth problem. Not the item's fault: back off, don't record a failure."""
@@ -120,8 +161,13 @@ NO_RETRY_SYSTEM = {401, 402, 403}
 
 class LLMClient:
     def __init__(self, backend: str, model: str, api_key: str, base_url: str,
-                 max_retries: int = 3, timeout: int = 120):
+                 max_retries: int = 3, timeout: int = 120,
+                 prompt_version: str = "v1", thinking: bool | None = None):
+        if prompt_version not in PROMPTS:
+            raise ValueError(f"unknown prompt_version {prompt_version!r}; known: {sorted(PROMPTS)}")
         self.backend = backend
+        self.prompt = PROMPTS[prompt_version]
+        self.thinking = thinking
         self.model = model
         self.api_key = api_key
         self.base_url = base_url.rstrip("/")
@@ -130,22 +176,24 @@ class LLMClient:
 
     def _headers(self) -> dict[str, str]:
         h = {"Content-Type": "application/json"}
-        if self.backend == "openrouter" and self.api_key:
+        if self.api_key:
             h["Authorization"] = f"Bearer {self.api_key}"
         return h
 
     def classify(self, chunk: str) -> ClassificationResult:
         sanitized = sanitize_text(chunk, max_chars=len(chunk))
-        payload = {
+        payload: dict[str, object] = {
             "model": self.model,
             "messages": [
                 {"role": "system", "content": "Reply with JSON only. No prose, no code fences, no extra tokens."},
-                {"role": "user", "content": PROMPT_TEMPLATE.format(text=sanitized)},
+                {"role": "user", "content": self.prompt.format(text=sanitized)},
             ],
             "temperature": 0.0,
             "top_p": 1.0,
             "max_tokens": 512,
         }
+        if self.thinking is not None:
+            payload["chat_template_kwargs"] = {"enable_thinking": self.thinking}
 
         backoff = 5
         last_err: Exception | None = None
@@ -201,13 +249,21 @@ class LLMClient:
             raise LLMContentError(f"unparseable reply: {raw[:200]!r}") from e
         if not isinstance(data, dict):
             raise LLMContentError(f"reply is not a JSON object: {raw[:200]!r}")
-        lbl = str(data.get("label", "")).strip().lower()
-        if lbl not in {"partisan", "neutral"}:
-            raise LLMContentError(f"invalid label {lbl!r}")
+        if "level" in data:
+            level = str(data.get("level", "")).strip().lower()
+            if level not in LEVEL_SCORES:
+                raise LLMContentError(f"invalid level {level!r}")
+            lbl = "partisan" if level == "partisan" else "neutral"
+            score = LEVEL_SCORES[level]
+        else:
+            lbl = str(data.get("label", "")).strip().lower()
+            if lbl not in {"partisan", "neutral"}:
+                raise LLMContentError(f"invalid label {lbl!r}")
+            score = 1.0 if lbl == "partisan" else 0.0
         quote = data.get("partisan_quote") or None
         return ClassificationResult(
             label=lbl,
-            score=1.0 if lbl == "partisan" else 0.0,
+            score=score,
             rationale=str(data.get("rationale", ""))[:400],
             partisan_quote=str(quote)[:500] if quote else None,
         )

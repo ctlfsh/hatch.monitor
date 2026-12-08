@@ -95,6 +95,17 @@ def post_heartbeat(worker_id: str, url: str | None, action: str):
 # Main
 # ---------------------------------------------------------------------------
 
+def parse_thinking(value: str) -> bool | None:
+    v = value.strip().lower()
+    if v in {"", "default"}:
+        return None
+    if v in {"on", "true", "1"}:
+        return True
+    if v in {"off", "false", "0"}:
+        return False
+    sys.exit(f"ERROR: LLM_THINKING must be on, off or unset, got {value!r}")
+
+
 def process_item(item: dict[str, object], llm: LLMClient, model: str, prompt_version: str,
                  chunk_chars: int) -> str:
     """Classify every chunk, then store them in one POST. Returns
@@ -137,7 +148,7 @@ def process_item(item: dict[str, object], llm: LLMClient, model: str, prompt_ver
         log.error("POST /sentiment-result-batch failed scrape_result_id=%d error=%s", scrape_result_id, e)
         return "post_error"
     log.info("scrape_result_id=%d labels=%s inserted=%s", scrape_result_id,
-             "".join("P" if r.label == "partisan" else "." for r in results), resp.get("inserted"))
+             "".join("P" if r.label == "partisan" else "p" if r.score > 0 else "." for r in results), resp.get("inserted"))
     return "ok"
 
 
@@ -163,6 +174,8 @@ def main():
         base_url    = os.environ.get("LLM_BASE_URL", "https://openrouter.ai/api/v1"),
         max_retries = int(os.environ.get("LLM_MAX_RETRIES", 3)),
         timeout     = int(os.environ.get("LLM_TIMEOUT", 120)),
+        prompt_version = prompt_version,
+        thinking    = parse_thinking(os.environ.get("LLM_THINKING", "")),
     )
 
     idle_backoff  = Backoff(base=5, cap=60)
