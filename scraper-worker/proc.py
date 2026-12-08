@@ -67,6 +67,11 @@ def _kill_tree(p: BaseProcess) -> None:
 
 
 BLOCKED_STATUSES = frozenset({401, 403, 429})
+BROWSER_ERROR_URL_PREFIXES = ("chrome-error://", "about:neterror")
+
+
+def is_browser_error_url(url: str) -> bool:
+    return url.startswith(BROWSER_ERROR_URL_PREFIXES)
 
 
 def classify_outcome(fetch_error: str | None, status_code: int | None,

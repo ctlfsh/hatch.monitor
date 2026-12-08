@@ -3,11 +3,12 @@ import os
 import socket
 import sys
 import time
+from dataclasses import replace
 
 import requests
 from dotenv import load_dotenv
 
-from llm import LLMClient, LLMContentError, chunk_text
+from llm import ClassificationResult, ContentCheckResult, LLMClient, LLMContentError, chunk_text
 
 load_dotenv()
 
@@ -68,6 +69,24 @@ def post_sentiment_batch(payload: dict[str, object]) -> dict[str, object]:
     return resp.json()
 
 
+def get_check_work(model: str, check_version: str, batch_size: int) -> list[dict] | None:
+    resp = SESSION.get(
+        f"{COORDINATOR_URL}/content-check-work",
+        params={"model": model, "check_version": check_version, "batch_size": batch_size},
+        timeout=15,
+    )
+    if resp.status_code == 204:
+        return None
+    resp.raise_for_status()
+    return resp.json()
+
+
+def post_check_batch(payload: dict[str, object]) -> dict[str, object]:
+    resp = SESSION.post(f"{COORDINATOR_URL}/content-check-batch", json=payload, timeout=30)
+    resp.raise_for_status()
+    return resp.json()
+
+
 def report_failure(scrape_result_id: int, model: str, prompt_version: str, error: str):
     try:
         SESSION.post(
@@ -95,8 +114,71 @@ def post_heartbeat(worker_id: str, url: str | None, action: str):
 # Main
 # ---------------------------------------------------------------------------
 
+def parse_thinking(value: str) -> bool | None:
+    v = value.strip().lower()
+    if v in {"", "default"}:
+        return None
+    if v in {"on", "true", "1"}:
+        return True
+    if v in {"off", "false", "0"}:
+        return False
+    sys.exit(f"ERROR: LLM_THINKING must be on, off or unset, got {value!r}")
+
+
+def check_items(batch: list[dict[str, object]], llm: LLMClient, model: str, check_version: str) -> str:
+    """Check what kind of page each scrape captured and store the results in one POST. Returns
+    "ok" | "system_error" (nothing stored; the batch is re-served) | "post_error"."""
+    checks: list[dict[str, object]] = []
+    for item in batch:
+        raw_id = item["scrape_result_id"]
+        scrape_result_id = raw_id if isinstance(raw_id, int) else int(str(raw_id))
+        text = item.get("text")
+        try:
+            result = llm.check(text if isinstance(text, str) else "")
+        except LLMContentError as e:
+            result = ContentCheckResult(kind="content", reason=f"check failed, kept as content: {e}"[:400])
+        except Exception as e:
+            log.error("LLM unavailable during content check (%s: %s) — backing off", type(e).__name__, e)
+            return "system_error"
+        if result.kind != "content":
+            log.info("scrape_result_id=%d url=%s not content: %s (%s)",
+                     scrape_result_id, item.get("url", ""), result.kind, result.reason)
+        checks.append({"scrape_result_id": scrape_result_id, "kind": result.kind, "reason": result.reason})
+    try:
+        resp = post_check_batch({"model": model, "check_version": check_version, "checks": checks})
+    except Exception as e:
+        log.error("POST /content-check-batch failed: %s", e)
+        return "post_error"
+    log.info("content checks=%d not_content=%d inserted=%s",
+             len(checks), sum(c["kind"] != "content" for c in checks), resp.get("inserted"))
+    return "ok"
+
+
+def chunk_payload(i: int, r: ClassificationResult) -> dict[str, object]:
+    chunk: dict[str, object] = {"chunk_index": i, "label": r.label, "score": r.score,
+                                "rationale": r.rationale, "partisan_quote": r.partisan_quote}
+    if r.findings is not None:
+        chunk["findings"] = [{"quote": f.quote, "type": f.type} for f in r.findings]
+    return chunk
+
+
+def reported_prompt_version(prompt_version: str, thinking: bool | None, findings_version: str | None = None) -> str:
+    """Thinking and findings extraction change what is stored, so each mode gets its own version."""
+    v = f"{prompt_version}+think" if thinking else prompt_version
+    return f"{v}+{findings_version}" if findings_version else v
+
+
+def with_findings(chunk: str, r: ClassificationResult, llm: LLMClient) -> ClassificationResult:
+    """Typed phrases for a flagged chunk; a neutral chunk gets []. Raises like classify."""
+    if r.label == "partisan":
+        return replace(r, findings=llm.extract(chunk, "partisan"))
+    if r.score > 0:
+        return replace(r, findings=llm.extract(chunk, "promotional"))
+    return replace(r, findings=[])
+
+
 def process_item(item: dict[str, object], llm: LLMClient, model: str, prompt_version: str,
-                 chunk_chars: int) -> str:
+                 chunk_chars: int, findings_on: bool = False) -> str:
     """Classify every chunk, then store them in one POST. Returns
     "ok" | "failed" (recorded against the item) | "system_error" (not the item's fault) | "post_error"."""
     raw_id = item["scrape_result_id"]
@@ -112,6 +194,8 @@ def process_item(item: dict[str, object], llm: LLMClient, model: str, prompt_ver
 
     try:
         results = [llm.classify(c) for c in chunks]
+        if findings_on:
+            results = [with_findings(c, r, llm) for c, r in zip(chunks, results)]
     except LLMContentError as e:
         log.warning("scrape_result_id=%d unclassifiable: %s", scrape_result_id, e)
         report_failure(scrape_result_id, model, prompt_version, str(e))
@@ -124,11 +208,7 @@ def process_item(item: dict[str, object], llm: LLMClient, model: str, prompt_ver
         "scrape_result_id": scrape_result_id,
         "model":            model,
         "prompt_version":   prompt_version,
-        "chunks": [
-            {"chunk_index": i, "label": r.label, "score": r.score,
-             "rationale": r.rationale, "partisan_quote": r.partisan_quote}
-            for i, r in enumerate(results)
-        ],
+        "chunks": [chunk_payload(i, r) for i, r in enumerate(results)],
     }
     try:
         resp = post_sentiment_batch(payload)
@@ -137,7 +217,7 @@ def process_item(item: dict[str, object], llm: LLMClient, model: str, prompt_ver
         log.error("POST /sentiment-result-batch failed scrape_result_id=%d error=%s", scrape_result_id, e)
         return "post_error"
     log.info("scrape_result_id=%d labels=%s inserted=%s", scrape_result_id,
-             "".join("P" if r.label == "partisan" else "." for r in results), resp.get("inserted"))
+             "".join("P" if r.label == "partisan" else "p" if r.score > 0 else "." for r in results), resp.get("inserted"))
     return "ok"
 
 
@@ -152,7 +232,15 @@ def main():
     worker_id = os.environ.get("WORKER_ID", socket.gethostname())
 
     model         = os.environ.get("LLM_MODEL", "google/gemma-4-31b-it")
-    prompt_version = os.environ.get("PROMPT_VERSION", "v1")
+    base_prompt_version = os.environ.get("PROMPT_VERSION", "v1")
+    thinking      = parse_thinking(os.environ.get("LLM_THINKING", ""))
+    findings_version = os.environ.get("FINDINGS_VERSION", "off").strip()
+    findings_on   = findings_version.lower() not in {"", "off"}
+    prompt_version = reported_prompt_version(base_prompt_version, thinking,
+                                             findings_version if findings_on else None)
+    check_version = os.environ.get("CONTENT_CHECK_VERSION", "off").strip()
+    checks_on     = check_version.lower() not in {"", "off"}
+    max_tokens    = int(os.environ.get("LLM_MAX_TOKENS") or 0) or None
     batch_size    = int(os.environ.get("SENTIMENT_BATCH_SIZE", 20))
     chunk_chars   = int(os.environ.get("LLM_CHUNK_CHARS", 4000))
 
@@ -163,14 +251,36 @@ def main():
         base_url    = os.environ.get("LLM_BASE_URL", "https://openrouter.ai/api/v1"),
         max_retries = int(os.environ.get("LLM_MAX_RETRIES", 3)),
         timeout     = int(os.environ.get("LLM_TIMEOUT", 120)),
+        prompt_version = base_prompt_version,
+        thinking    = thinking,
+        max_tokens  = max_tokens,
+        check_version = check_version if checks_on else "c1",
+        findings_version = findings_version if findings_on else "x1",
     )
 
     idle_backoff  = Backoff(base=5, cap=60)
     error_backoff = Backoff(base=5, cap=60)
 
-    log.info("Starting. coordinator=%s model=%s prompt_version=%s", COORDINATOR_URL, model, prompt_version)
+    log.info("Starting. coordinator=%s model=%s prompt_version=%s content_check=%s",
+             COORDINATOR_URL, model, prompt_version, check_version if checks_on else "off")
 
     while True:
+        # --- content checks first: sentiment only runs on scrapes checked as real content ---
+        if checks_on:
+            try:
+                check_batch = get_check_work(model, check_version, batch_size)
+                error_backoff.reset()
+            except Exception as e:
+                log.error("GET /content-check-work failed: %s. Retrying.", e)
+                error_backoff.wait()
+                continue
+            if check_batch:
+                idle_backoff.reset()
+                post_heartbeat(worker_id, None, "checking")
+                if check_items(check_batch, llm, model, check_version) != "ok":
+                    error_backoff.wait()
+                continue
+
         # --- poll for work ---
         try:
             batch = get_sentiment_work(model, prompt_version, batch_size)
@@ -198,7 +308,7 @@ def main():
 
         for item in batch:
             post_heartbeat(worker_id, item.get("url") or None, "analyzing")
-            if process_item(item, llm, model, prompt_version, chunk_chars) == "system_error":
+            if process_item(item, llm, model, prompt_version, chunk_chars, findings_on) == "system_error":
                 # Nothing was written for this item, so the batch is re-served on the next poll.
                 error_backoff.wait()
                 break

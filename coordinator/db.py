@@ -1,3 +1,4 @@
+import json
 import logging
 import os
 from collections.abc import Sequence
@@ -204,10 +205,19 @@ async def reclaim_timed_out_jobs(pool: asyncpg.Pool, timeout_seconds: int = 300)
         return count
 
 
-UNCLASSIFIED_WHERE = """
+CONTENT_KINDS = ("content", "blocked", "error", "maintenance", "login", "archived", "placeholder", "empty")
+
+
+def latest_check_kind(scrape_result_col: str) -> str:
+    return f"""(SELECT cc.kind FROM content_checks cc WHERE cc.scrape_result_id = {scrape_result_col}
+                ORDER BY cc.created_at DESC, cc.id DESC LIMIT 1)"""
+
+
+UNCLASSIFIED_WHERE = f"""
     sr.text_hash IS NOT NULL
     AND sr.status_code = 200
     AND sr.word_count >= 50
+    AND COALESCE({latest_check_kind("sr.id")}, 'content') = 'content'
     AND NOT EXISTS (SELECT 1 FROM sentiment_runs sn
                     WHERE sn.scrape_result_id = sr.id AND sn.model = $1 AND sn.prompt_version = $2)
 """
@@ -236,6 +246,61 @@ async def get_unclassified_scrapes(
         return [dict(r) for r in rows]
 
 
+async def get_unchecked_scrapes(
+    pool: asyncpg.Pool,
+    model: str,
+    check_version: str,
+    batch_size: int = 20,
+) -> list[dict]:
+    async with pool.acquire() as conn:
+        rows = await conn.fetch("""
+            SELECT sr.id AS scrape_result_id, u.url, sr.title, sr.text, sr.scraped_at
+            FROM scrape_results sr
+            JOIN urls u ON u.id = sr.url_id
+            WHERE sr.text_hash IS NOT NULL
+              AND sr.status_code = 200
+              AND NOT EXISTS (SELECT 1 FROM content_checks cc
+                              WHERE cc.scrape_result_id = sr.id AND cc.model = $1 AND cc.check_version = $2)
+            ORDER BY sr.scraped_at DESC
+            LIMIT $3
+        """, model, check_version, batch_size)
+        return [dict(r) for r in rows]
+
+
+class CheckRow(Protocol):
+    @property
+    def scrape_result_id(self) -> int: ...
+    @property
+    def kind(self) -> str: ...
+    @property
+    def reason(self) -> str: ...
+
+
+async def insert_content_checks(
+    pool: asyncpg.Pool,
+    model: str,
+    check_version: str,
+    checks: Sequence[CheckRow],
+) -> int:
+    async with pool.acquire() as conn:
+        inserted = await conn.fetch("""
+            INSERT INTO content_checks (scrape_result_id, model, check_version, kind, reason)
+            SELECT t.scrape_result_id, $1, $2, t.kind, t.reason
+            FROM unnest($3::int[], $4::text[], $5::text[]) AS t(scrape_result_id, kind, reason)
+            ON CONFLICT (scrape_result_id, model, check_version) DO NOTHING
+            RETURNING id
+        """, model, check_version,
+            [c.scrape_result_id for c in checks], [c.kind for c in checks], [c.reason for c in checks])
+        return len(inserted)
+
+
+class FindingRow(Protocol):
+    @property
+    def quote(self) -> str: ...
+    @property
+    def type(self) -> str: ...
+
+
 class ChunkRow(Protocol):
     @property
     def chunk_index(self) -> int: ...
@@ -247,6 +312,14 @@ class ChunkRow(Protocol):
     def rationale(self) -> str: ...
     @property
     def partisan_quote(self) -> str | None: ...
+    @property
+    def findings(self) -> Sequence[FindingRow] | None: ...
+
+
+def findings_json(findings: Sequence[FindingRow] | None) -> str | None:
+    if findings is None:
+        return None
+    return json.dumps([{"quote": f.quote, "type": f.type} for f in findings], ensure_ascii=False)
 
 
 async def insert_sentiment_batch(
@@ -263,16 +336,17 @@ async def insert_sentiment_batch(
             inserted = await conn.fetch("""
                 INSERT INTO sentiment_runs
                     (scrape_result_id, model, prompt_version, chunk_index, chunk_count,
-                     label, score, rationale, partisan_quote)
-                SELECT $1, $2, $3, t.chunk_index, $4, t.label, t.score, t.rationale, t.partisan_quote
-                FROM unnest($5::int[], $6::text[], $7::float8[], $8::text[], $9::text[])
-                     AS t(chunk_index, label, score, rationale, partisan_quote)
+                     label, score, rationale, partisan_quote, findings)
+                SELECT $1, $2, $3, t.chunk_index, $4, t.label, t.score, t.rationale, t.partisan_quote,
+                       t.findings::jsonb
+                FROM unnest($5::int[], $6::text[], $7::float8[], $8::text[], $9::text[], $10::text[])
+                     AS t(chunk_index, label, score, rationale, partisan_quote, findings)
                 ON CONFLICT (scrape_result_id, model, prompt_version, chunk_index) DO NOTHING
                 RETURNING id
             """, scrape_result_id, model, prompt_version, n,
                 [c.chunk_index for c in chunks], [c.label for c in chunks],
                 [c.score for c in chunks], [c.rationale for c in chunks],
-                [c.partisan_quote for c in chunks])
+                [c.partisan_quote for c in chunks], [findings_json(c.findings) for c in chunks])
             await conn.execute("""
                 DELETE FROM sentiment_failures
                 WHERE scrape_result_id = $1 AND model = $2 AND prompt_version = $3
@@ -299,13 +373,15 @@ async def record_sentiment_failure(
         """, scrape_result_id, model, prompt_version, error)
 
 
-ATTEMPTS_CTE = """
+ATTEMPTS_CTE = f"""
     attempts AS (
-        SELECT cycle_started_at, url_id, scraped_by, true AS ok, false AS blocked
-          FROM scrape_observations WHERE cycle_started_at IS NOT NULL
+        SELECT o.cycle_started_at, o.url_id, o.scraped_by, true AS ok, false AS blocked,
+               COALESCE({latest_check_kind("o.scrape_result_id")}, 'content') <> 'content' AS not_content
+          FROM scrape_observations o WHERE o.cycle_started_at IS NOT NULL
         UNION ALL
         SELECT cycle_started_at, url_id, scraped_by, false AS ok,
-               (error LIKE 'blocked:%' OR error IN ('HTTP 401', 'HTTP 403', 'HTTP 429')) AS blocked
+               (error LIKE 'blocked:%' OR error IN ('HTTP 401', 'HTTP 403', 'HTTP 429')) AS blocked,
+               false AS not_content
           FROM scrape_results WHERE text_hash IS NULL AND cycle_started_at IS NOT NULL
     )"""
 
@@ -340,14 +416,16 @@ async def get_status(
             this_run_row = await conn.fetchrow(f"""
                 WITH {ATTEMPTS_CTE},
                 resolved AS (
-                    SELECT url_id, bool_or(ok) AS has_success, bool_or(blocked) AS any_blocked
+                    SELECT url_id, bool_or(ok) AS has_success, bool_or(blocked) AS any_blocked,
+                           bool_and(not_content) FILTER (WHERE ok) AS only_not_content
                     FROM attempts WHERE cycle_started_at = $1 GROUP BY url_id
                 )
                 SELECT
                     COUNT(*)                                AS total,
                     COUNT(*) FILTER (WHERE has_success)     AS good,
                     COUNT(*) FILTER (WHERE NOT has_success) AS failed,
-                    COUNT(*) FILTER (WHERE NOT has_success AND any_blocked) AS blocked
+                    COUNT(*) FILTER (WHERE NOT has_success AND any_blocked) AS blocked,
+                    COUNT(*) FILTER (WHERE has_success AND only_not_content) AS not_content
                 FROM resolved
             """, cycle_started_at)
             this_run = {
@@ -355,22 +433,25 @@ async def get_status(
                 'good':   this_run_row['good'],
                 'failed': this_run_row['failed'],
                 'blocked': this_run_row['blocked'],
+                'not_content': this_run_row['not_content'],
             }
         else:
-            this_run = {'total': 0, 'good': 0, 'failed': 0, 'blocked': 0}
+            this_run = {'total': 0, 'good': 0, 'failed': 0, 'blocked': 0, 'not_content': 0}
 
         all_time_row = await conn.fetchrow(f"""
             WITH {ATTEMPTS_CTE},
             resolved AS (
                 SELECT cycle_started_at, url_id, bool_or(ok) AS has_success,
-                       bool_or(blocked) AS any_blocked
+                       bool_or(blocked) AS any_blocked,
+                       bool_and(not_content) FILTER (WHERE ok) AS only_not_content
                 FROM attempts GROUP BY cycle_started_at, url_id
             )
             SELECT
                 COUNT(*)                                AS total,
                 COUNT(*) FILTER (WHERE has_success)     AS good,
                 COUNT(*) FILTER (WHERE NOT has_success) AS failed,
-                COUNT(*) FILTER (WHERE NOT has_success AND any_blocked) AS blocked
+                COUNT(*) FILTER (WHERE NOT has_success AND any_blocked) AS blocked,
+                COUNT(*) FILTER (WHERE has_success AND only_not_content) AS not_content
             FROM resolved
         """)
         all_time = {
@@ -378,6 +459,7 @@ async def get_status(
             'good':   all_time_row['good'],
             'failed': all_time_row['failed'],
             'blocked': all_time_row['blocked'],
+            'not_content': all_time_row['not_content'],
         }
 
         sentiment_total = await conn.fetchval("SELECT COUNT(*) FROM sentiment_runs")

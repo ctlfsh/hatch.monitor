@@ -14,7 +14,7 @@ from bs4 import BeautifulSoup
 from playwright.sync_api import sync_playwright, TimeoutError as PlaywrightTimeoutError
 from playwright.sync_api import Browser
 
-from proc import BLOCKED_STATUSES, classify_outcome, run_in_subprocess
+from proc import BLOCKED_STATUSES, classify_outcome, is_browser_error_url, run_in_subprocess
 
 # ---------------------------------------------------------------------------
 # Module-level config — read with .get() so missing vars don't crash on import.
@@ -132,6 +132,9 @@ def fetch(url: str, wait_ms: int = 3000, goto_timeout: int = 30000, headless: bo
                 page.wait_for_timeout(random.randint(200, 500))
             except Exception:
                 pass
+
+            if is_browser_error_url(page.url):
+                raise NavigationError(f"browser error page ({page.url.split('#')[0][:60]})")
 
             html = page.content()
             log(f"PAGE CONTENT url={url} chars={len(html)} response_set={response is not None}")
