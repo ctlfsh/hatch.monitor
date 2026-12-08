@@ -137,6 +137,9 @@ def require_role(*roles: str):
 
 
 _status_cache: dict[str, float | dict[str, object] | None] = {"at": 0.0, "data": None}
+# The (model, prompt_version) the sentiment worker last asked for: its stored version can carry
+# suffixes such as "+think+x1", so status counts follow the worker rather than the env default.
+_sentiment_target: dict[str, str] = {"model": SENTIMENT_MODEL, "prompt_version": SENTIMENT_PROMPT_VERSION}
 _status_lock = asyncio.Lock()
 
 
@@ -160,8 +163,8 @@ async def cached_status() -> dict[str, object]:
             app.state.pool,
             cycle_started_at=app.state.cycle_started_at,
             max_scrape_attempts=MAX_SCRAPE_ATTEMPTS,
-            sentiment_model=SENTIMENT_MODEL,
-            sentiment_prompt_version=SENTIMENT_PROMPT_VERSION,
+            sentiment_model=_sentiment_target["model"],
+            sentiment_prompt_version=_sentiment_target["prompt_version"],
             max_sentiment_attempts=MAX_SENTIMENT_ATTEMPTS,
         )
         _status_cache.update(at=time.monotonic(), data=data)
@@ -207,12 +210,18 @@ class ScrapeResult(BaseModel):
     warning: str | None = None
 
 
+class Finding(BaseModel):
+    quote: str = Field(min_length=1, max_length=500)
+    type: Literal["party", "slogan", "attack_previous_admin", "attack_opponents_or_press", "inflammatory", "praise"]
+
+
 class ChunkResult(BaseModel):
     chunk_index: int = Field(ge=0)
     label: Literal["partisan", "neutral"]
     score: float
     rationale: str
     partisan_quote: str | None = None
+    findings: list[Finding] | None = Field(default=None, max_length=10)
 
 
 class SentimentBatch(BaseModel):
@@ -220,6 +229,18 @@ class SentimentBatch(BaseModel):
     model: str
     prompt_version: str
     chunks: list[ChunkResult] = Field(min_length=1)
+
+
+class ContentCheck(BaseModel):
+    scrape_result_id: int
+    kind: Literal["content", "blocked", "error", "maintenance", "login", "archived", "placeholder", "empty"]
+    reason: str = Field(default="", max_length=1000)
+
+
+class ContentCheckBatch(BaseModel):
+    model: str
+    check_version: str
+    checks: list[ContentCheck] = Field(min_length=1)
 
 
 class SentimentFailure(BaseModel):
@@ -333,6 +354,33 @@ async def post_result(
     return {"ok": True, "scrape_result_id": scrape_result_id}
 
 
+@app.get("/content-check-work")
+async def get_content_check_work(
+    model: str,
+    check_version: str,
+    batch_size: int = 20,
+    caller: Caller = Depends(require_role("sentiment")),
+):
+    rows = await db.get_unchecked_scrapes(app.state.pool, model, check_version, batch_size)
+    if not rows:
+        return Response(status_code=204)
+    log.info("worker=%s GET /content-check-work model=%s → %d item(s)", caller.name, model, len(rows))
+    return rows
+
+
+@app.post("/content-check-batch")
+async def post_content_check_batch(
+    payload: ContentCheckBatch,
+    caller: Caller = Depends(require_role("sentiment")),
+):
+    inserted = await db.insert_content_checks(app.state.pool, payload.model, payload.check_version, payload.checks)
+    not_content = sum(c.kind != "content" for c in payload.checks)
+    log.info("worker=%s POST /content-check-batch checks=%d not_content=%d inserted=%d",
+             caller.name, len(payload.checks), not_content, inserted)
+    invalidate_status_cache()
+    return {"ok": True, "inserted": inserted}
+
+
 @app.get("/sentiment-work")
 async def get_sentiment_work(
     model: str,
@@ -341,6 +389,7 @@ async def get_sentiment_work(
     caller: Caller = Depends(require_role("sentiment")),
 ):
     worker_name = caller.name
+    _sentiment_target.update(model=model, prompt_version=prompt_version)
     rows = await db.get_unclassified_scrapes(app.state.pool, model, prompt_version, batch_size,
                                             max_attempts=MAX_SENTIMENT_ATTEMPTS)
     if not rows:

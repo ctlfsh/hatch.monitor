@@ -542,6 +542,7 @@
     .stat-sub-good   { color: #2c7a4b; }
     .stat-sub-failed { color: #c0392b; }
     .stat-sub-blocked { color: #b7791f; }
+    .stat-sub-notcontent { color: #718096; }
 
     footer {
       text-align: center;
@@ -586,6 +587,7 @@
         <div class="status-stat-label">Total this run</div>
         <div class="stat-sub">
           <span class="stat-sub-good"   id="stat-thisrun-good"></span>
+          <span class="stat-sub-notcontent" id="stat-thisrun-notcontent"></span>
           <span class="stat-sub-failed" id="stat-thisrun-failed"></span>
           <span class="stat-sub-blocked" id="stat-thisrun-blocked"></span>
         </div>
@@ -595,6 +597,7 @@
         <div class="status-stat-label">All time</div>
         <div class="stat-sub">
           <span class="stat-sub-good"   id="stat-alltime-good"></span>
+          <span class="stat-sub-notcontent" id="stat-alltime-notcontent"></span>
           <span class="stat-sub-failed" id="stat-alltime-failed"></span>
           <span class="stat-sub-blocked" id="stat-alltime-blocked"></span>
         </div>
@@ -965,6 +968,8 @@
         (tr.total ?? 0).toLocaleString();
       document.getElementById('stat-thisrun-good').textContent =
         tr.good > 0 ? `● good ${tr.good.toLocaleString()}` : '';
+      document.getElementById('stat-thisrun-notcontent').textContent =
+        tr.not_content > 0 ? `  of which not real content ${tr.not_content.toLocaleString()}` : '';
       document.getElementById('stat-thisrun-failed').textContent =
         tr.failed > 0 ? `● failed ${tr.failed.toLocaleString()}` : '';
       document.getElementById('stat-thisrun-blocked').textContent =
@@ -975,6 +980,8 @@
         (at.total ?? 0).toLocaleString();
       document.getElementById('stat-alltime-good').textContent =
         at.good > 0 ? `● good ${at.good.toLocaleString()}` : '';
+      document.getElementById('stat-alltime-notcontent').textContent =
+        at.not_content > 0 ? `  of which not real content ${at.not_content.toLocaleString()}` : '';
       document.getElementById('stat-alltime-failed').textContent =
         at.failed > 0 ? `● failed ${at.failed.toLocaleString()}` : '';
       document.getElementById('stat-alltime-blocked').textContent =

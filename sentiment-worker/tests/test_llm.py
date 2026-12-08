@@ -179,3 +179,65 @@ def test_defaults_send_no_thinking_flag_and_v1_prompt(monkeypatch: pytest.Monkey
 def test_unknown_prompt_version_rejected():
     with pytest.raises(ValueError):
         LLMClient("openai", "m", "", "http://x", prompt_version="v9")
+
+
+def test_check_sample_keeps_short_text_and_samples_long_text():
+    assert llm.check_sample("Down for maintenance.") == "Down for maintenance."
+    long = "a" * 3000 + " middle " + "z" * 3000
+    s = llm.check_sample(long)
+    assert s.startswith("a" * 2000) and s.endswith("z" * 2000) and " [...] " in s and "middle" not in s
+
+
+def test_check_parses_kind(monkeypatch: pytest.MonkeyPatch):
+    c = LLMClient("openai", "m", "k", "http://x")
+    seen = capture(monkeypatch, '{"kind": "Login", "reason": "sign-in form"}')
+    r = c.check("Sign in to continue")
+    assert (r.kind, r.reason) == ("login", "sign-in form")
+    assert "Sign in to continue" in seen[0].prompt and seen[0].payload["max_tokens"] == 256
+
+
+def test_check_invalid_kind_is_content_error(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setattr(llm.time, "sleep", lambda _s: None)
+    c = LLMClient("openai", "m", "k", "http://x")
+    capture(monkeypatch, '{"kind": "spam"}')
+    with pytest.raises(LLMContentError):
+        c.check("x")
+
+
+@pytest.mark.parametrize("thinking,given,expected", [(None, None, 512), (False, None, 512), (True, None, 4096), (True, 2000, 2000)])
+def test_max_tokens_budget(monkeypatch: pytest.MonkeyPatch, thinking: bool | None, given: int | None, expected: int):
+    c = LLMClient("openai", "m", "k", "http://x", thinking=thinking, max_tokens=given)
+    seen = capture(monkeypatch, '{"label": "neutral"}')
+    c.classify("x")
+    assert seen[0].payload["max_tokens"] == expected
+
+
+def test_extract_validates_caps_and_keeps_only_real_quotes(monkeypatch: pytest.MonkeyPatch):
+    c = LLMClient("openai", "m", "k", "http://x", thinking=True)
+    findings: list[object] = [{"quote": "Four  more years!", "type": "Slogan"}, {"quote": "x", "type": "made_up"},
+                              {"quote": "", "type": "party"}, "junk", {"quote": "not on the page", "type": "party"}]
+    findings += [{"quote": f"q{i}", "type": "praise"} for i in range(20)]
+    seen = capture(monkeypatch, json.dumps({"findings": findings}))
+    text = "Four more years! " + " ".join(f"q{i}" for i in range(20))
+    r = c.extract(text, "partisan")
+    assert (r[0].quote, r[0].type) == ("Four  more years!", "slogan")
+    assert len(r) == llm.MAX_FINDINGS - 1
+    assert all(f.quote not in {"x", "not on the page"} for f in r)
+    assert seen[0].payload["chat_template_kwargs"] == {"enable_thinking": False}
+    assert "already been judged partisan" in seen[0].prompt
+
+
+def test_extract_promotional_keeps_only_praise(monkeypatch: pytest.MonkeyPatch):
+    c = LLMClient("openai", "m", "k", "http://x")
+    capture(monkeypatch, json.dumps({"findings": [{"quote": "great job", "type": "praise"},
+                                                  {"quote": "bad guys", "type": "inflammatory"}]}))
+    r = c.extract("great job, bad guys", "promotional")
+    assert [(f.quote, f.type) for f in r] == [("great job", "praise")]
+
+
+def test_check_never_thinks(monkeypatch: pytest.MonkeyPatch):
+    c = LLMClient("openai", "m", "k", "http://x", thinking=True)
+    seen = capture(monkeypatch, '{"kind": "content", "reason": "r"}')
+    c.check("text")
+    assert seen[0].payload["chat_template_kwargs"] == {"enable_thinking": False}
+    assert seen[0].payload["max_tokens"] == 256
