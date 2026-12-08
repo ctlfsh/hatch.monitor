@@ -16,7 +16,11 @@ SELECT
     sr.status_code, sr.title, sr.text, sr.word_count,
     c.model, c.prompt_version, c.chunk_count,
     CASE WHEN c.is_partisan THEN 'partisan' ELSE 'neutral' END AS label,
-    c.max_score AS score, c.rationale, c.partisan_quote
+    c.max_score AS score, c.rationale, c.partisan_quote,
+    (SELECT jsonb_agg(DISTINCT f)
+       FROM sentiment_runs sn, jsonb_array_elements(sn.findings) f
+      WHERE sn.scrape_result_id = sr.id AND sn.model = c.model
+        AND sn.prompt_version = c.prompt_version) AS findings
 FROM scrape_observations o
 JOIN scrape_results sr               ON sr.id = o.scrape_result_id
 JOIN urls u                          ON u.id = o.url_id
@@ -78,6 +82,7 @@ def main():
                 "model":          record.pop("model"),
                 "prompt_version": record.pop("prompt_version"),
                 "chunk_count":    record.pop("chunk_count"),
+                "findings":       record.pop("findings"),
             }
             out.write(json.dumps(record, ensure_ascii=False) + "\n")
     finally:

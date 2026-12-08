@@ -70,6 +70,9 @@ services:
       SENTIMENT_BATCH_SIZE: ${SENTIMENT_BATCH_SIZE:-20}
       PROMPT_VERSION: ${PROMPT_VERSION:-v1}
       LLM_THINKING: ${LLM_THINKING:-}
+      LLM_MAX_TOKENS: ${LLM_MAX_TOKENS:-}
+      CONTENT_CHECK_VERSION: ${CONTENT_CHECK_VERSION:-off}
+      FINDINGS_VERSION: ${FINDINGS_VERSION:-off}
     logging:
       driver: json-file
       options:

@@ -2,7 +2,9 @@ import html
 import json
 import re
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
+from typing import TypeVar
 
 import logging
 import requests
@@ -78,12 +80,24 @@ def chunk_text(text: str, chunk_chars: int = 4000) -> list[str]:
 # Classification result
 # ---------------------------------------------------------------------------
 
+FINDING_TYPES = frozenset({"party", "slogan", "attack_previous_admin", "attack_opponents_or_press",
+                           "inflammatory", "praise"})
+MAX_FINDINGS = 10
+
+
+@dataclass
+class Finding:
+    quote: str
+    type: str
+
+
 @dataclass
 class ClassificationResult:
     label: str
     score: float
     rationale: str
     partisan_quote: str | None
+    findings: list[Finding] | None = None
 
 
 # ---------------------------------------------------------------------------
@@ -147,6 +161,79 @@ PROMPTS = {"v1": PROMPT_TEMPLATE, "v2": PROMPT_V2}
 
 LEVEL_SCORES = {"partisan": 1.0, "promotional": 0.5, "neutral": 0.0}
 
+CONTENT_PROMPT = """You check text scraped from the home page of a US government website. Decide whether the scrape captured the site's real content, or something else stood in for it.
+
+kind:
+  "content"     - the site's real page: information, services, news, navigation with real text. Short pages, pages with a maintenance or outage BANNER, and portal home pages that describe the service all count as content.
+  "blocked"     - a bot check, CAPTCHA wall, "access denied", "request blocked" or IP-restriction page.
+  "error"       - an error page instead of the site: not found, "an error occurred", "this site can't be reached", server overloaded.
+  "maintenance" - the whole page is a maintenance or "temporarily unavailable" notice.
+  "login"       - the whole page is a sign-in or access form with no public information.
+  "archived"    - a web-archive capture of a retired site ("Archived Page", "Current Capture").
+  "placeholder" - a coming-soon, under-construction, shut-down or parked page with no real content.
+  "empty"       - almost no text at all: only a title or a few navigation words, the page did not render.
+
+Long pages are shown as their beginning and end, separated by "[...]". Leftover CSS or code next to real text still counts as content.
+
+If you are unsure, answer "content". Losing a real page is worse than keeping a bad one.
+
+Return strict JSON ONLY with keys: kind (one of the values above), reason (one short sentence).
+
+Text:
+{text}
+JSON:"""
+
+CHECK_PROMPTS = {"c1": CONTENT_PROMPT}
+
+CONTENT_KINDS = frozenset({"content", "blocked", "error", "maintenance", "login", "archived", "placeholder", "empty"})
+
+CHECK_SAMPLE_CHARS = 4000
+
+EXTRACT_PROMPT = """The text below, from an official US federal government website, has already been judged {level}. List every distinct phrase in it that makes it {level}.
+
+Types:
+  "praise"                    - credits or praises the President, First Lady, an official or the Administration for achievements (promotional).
+  "party"                     - names, praises or blames a political party or partisan group, or reposts a party account.
+  "slogan"                    - a campaign slogan or electoral language used as rhetoric.
+  "attack_previous_admin"     - blames or attacks a previous administration.
+  "attack_opponents_or_press" - attacks named political opponents, critics or the press.
+  "inflammatory"              - contemptuous or inflammatory language about people or a political side.
+{allowed}
+
+Copy each quote EXACTLY from the text, a short phrase or sentence, never paraphrased. At most 10. Skip ordinary program names, executive-order titles and factual statements.
+
+Return strict JSON ONLY: {{"findings": [{{"quote": "...", "type": "..."}}]}}
+
+Text:
+{text}
+JSON:"""
+
+EXTRACT_PROMPTS = {"x1": EXTRACT_PROMPT}
+
+EXTRACT_ALLOWED = {
+    "promotional": 'Only the type "praise" applies to this text.',
+    "partisan": 'Use any type; include praise phrases too if present.',
+}
+
+
+@dataclass
+class ContentCheckResult:
+    kind: str
+    reason: str
+
+
+def check_sample(text: str) -> str:
+    """The whole page if it fits, else its beginning and end: junk notices are short, and real
+    pages can open with leftover CSS."""
+    clean = sanitize_text(text, max_chars=len(text))
+    if len(clean) <= CHECK_SAMPLE_CHARS:
+        return clean
+    half = CHECK_SAMPLE_CHARS // 2
+    return clean[:half] + " [...] " + clean[-half:]
+
+
+T = TypeVar("T")
+
 
 class LLMSystemError(Exception):
     """Provider/network/auth problem. Not the item's fault: back off, don't record a failure."""
@@ -162,12 +249,20 @@ NO_RETRY_SYSTEM = {401, 402, 403}
 class LLMClient:
     def __init__(self, backend: str, model: str, api_key: str, base_url: str,
                  max_retries: int = 3, timeout: int = 120,
-                 prompt_version: str = "v1", thinking: bool | None = None):
+                 prompt_version: str = "v1", thinking: bool | None = None,
+                 max_tokens: int | None = None, check_version: str = "c1", findings_version: str = "x1"):
         if prompt_version not in PROMPTS:
             raise ValueError(f"unknown prompt_version {prompt_version!r}; known: {sorted(PROMPTS)}")
+        if check_version not in CHECK_PROMPTS:
+            raise ValueError(f"unknown check_version {check_version!r}; known: {sorted(CHECK_PROMPTS)}")
+        if findings_version not in EXTRACT_PROMPTS:
+            raise ValueError(f"unknown findings_version {findings_version!r}; known: {sorted(EXTRACT_PROMPTS)}")
+        self.extract_prompt = EXTRACT_PROMPTS[findings_version]
         self.backend = backend
         self.prompt = PROMPTS[prompt_version]
+        self.check_prompt = CHECK_PROMPTS[check_version]
         self.thinking = thinking
+        self.max_tokens = max_tokens or (4096 if thinking else 512)
         self.model = model
         self.api_key = api_key
         self.base_url = base_url.rstrip("/")
@@ -182,18 +277,38 @@ class LLMClient:
 
     def classify(self, chunk: str) -> ClassificationResult:
         sanitized = sanitize_text(chunk, max_chars=len(chunk))
+        return self._request(self.prompt.format(text=sanitized), self.max_tokens, self._parse, self.thinking)
+
+    def check(self, text: str) -> ContentCheckResult:
+        """Always without thinking: that is the configuration the c1 check was evaluated in."""
+        thinking = False if self.thinking is not None else None
+        return self._request(self.check_prompt.format(text=check_sample(text)), 256, _parse_check, thinking)
+
+    def extract(self, chunk: str, level: str) -> list[Finding]:
+        """Typed phrases behind a chunk already classified promotional or partisan. Without thinking,
+        as evaluated. Quotes not found in the chunk are dropped; promotional chunks keep only praise."""
+        sanitized = sanitize_text(chunk, max_chars=len(chunk))
+        prompt = self.extract_prompt.format(level=level, allowed=EXTRACT_ALLOWED[level], text=sanitized)
+        thinking = False if self.thinking is not None else None
+        found = self._request(prompt, 1024, _parse_extract, thinking)
+        source = _norm_quote(sanitized)
+        return [f for f in found
+                if _norm_quote(f.quote) in source and (level == "partisan" or f.type == "praise")]
+
+    def _request(self, user_content: str, max_tokens: int, parse: Callable[[str], T],
+                 thinking: bool | None) -> T:
         payload: dict[str, object] = {
             "model": self.model,
             "messages": [
                 {"role": "system", "content": "Reply with JSON only. No prose, no code fences, no extra tokens."},
-                {"role": "user", "content": self.prompt.format(text=sanitized)},
+                {"role": "user", "content": user_content},
             ],
             "temperature": 0.0,
             "top_p": 1.0,
-            "max_tokens": 512,
+            "max_tokens": max_tokens,
         }
-        if self.thinking is not None:
-            payload["chat_template_kwargs"] = {"enable_thinking": self.thinking}
+        if thinking is not None:
+            payload["chat_template_kwargs"] = {"enable_thinking": thinking}
 
         backoff = 5
         last_err: Exception | None = None
@@ -228,7 +343,7 @@ class LLMClient:
                         last_err = RuntimeError(f"malformed provider reply: {resp.text[:200]}")
                     else:
                         try:
-                            return self._parse(raw)
+                            return parse(raw)
                         except LLMContentError:
                             parse_failures += 1
                             if parse_failures >= 2:
@@ -267,6 +382,51 @@ class LLMClient:
             rationale=str(data.get("rationale", ""))[:400],
             partisan_quote=str(quote)[:500] if quote else None,
         )
+
+
+def _parse_findings(value: object) -> list[Finding]:
+    """Keep well-formed findings with a known type; a bad entry is dropped, not fatal."""
+    if not isinstance(value, list):
+        return []
+    out: list[Finding] = []
+    for item in value:
+        if not isinstance(item, dict):
+            continue
+        quote = str(item.get("quote") or "").strip()[:500]
+        kind = str(item.get("type") or "").strip().lower()
+        if quote and kind in FINDING_TYPES and all(f.quote != quote for f in out):
+            out.append(Finding(quote=quote, type=kind))
+        if len(out) == MAX_FINDINGS:
+            break
+    return out
+
+
+def _parse_extract(raw: str) -> list[Finding]:
+    try:
+        data = extract_json_object(raw)
+    except Exception as e:
+        raise LLMContentError(f"unparseable reply: {raw[:200]!r}") from e
+    if not isinstance(data, dict):
+        raise LLMContentError(f"reply is not a JSON object: {raw[:200]!r}")
+    return _parse_findings(data.get("findings"))
+
+
+def _norm_quote(s: str) -> str:
+    s = s.translate(str.maketrans({"\u2018": "'", "\u2019": "'", "\u201c": '"', "\u201d": '"'}))
+    return re.sub(r"\s+", " ", s).strip().lower()
+
+
+def _parse_check(raw: str) -> ContentCheckResult:
+    try:
+        data = extract_json_object(raw)
+    except Exception as e:
+        raise LLMContentError(f"unparseable reply: {raw[:200]!r}") from e
+    if not isinstance(data, dict):
+        raise LLMContentError(f"reply is not a JSON object: {raw[:200]!r}")
+    kind = str(data.get("kind", "")).strip().lower()
+    if kind not in CONTENT_KINDS:
+        raise LLMContentError(f"invalid kind {kind!r}")
+    return ContentCheckResult(kind=kind, reason=str(data.get("reason", ""))[:400])
 
 
 def _reply_text(resp: requests.Response) -> str | None:

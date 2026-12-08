@@ -1,7 +1,7 @@
 import pytest
 
 import worker
-from llm import ClassificationResult, LLMClient, LLMContentError, LLMSystemError
+from llm import ClassificationResult, ContentCheckResult, Finding, LLMClient, LLMContentError, LLMSystemError
 
 ITEM: dict[str, object] = {"scrape_result_id": 7, "url": "https://x.gov", "text": "word " * 2000}
 
@@ -75,3 +75,77 @@ def test_post_error(monkeypatch: pytest.MonkeyPatch, sink: dict[str, list[object
     monkeypatch.setattr(worker, "post_sentiment_batch", boom)
     assert worker.process_item(ITEM, FakeLLM([NEUTRAL]), "m", "v1", 4000) == "post_error"
     assert sink["failures"] == []
+
+
+class FakeChecker(LLMClient):
+    def __init__(self, outcomes: list[ContentCheckResult | Exception]):
+        super().__init__("openai", "m", "k", "http://x")
+        self.outcomes = outcomes
+        self.calls = 0
+
+    def check(self, text: str) -> ContentCheckResult:
+        o = self.outcomes[min(self.calls, len(self.outcomes) - 1)]
+        self.calls += 1
+        if isinstance(o, Exception):
+            raise o
+        return o
+
+
+@pytest.fixture
+def check_sink(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, object]]:
+    out: list[dict[str, object]] = []
+
+    def post(payload: dict[str, object]) -> dict[str, object]:
+        out.append(payload)
+        return {"ok": True, "inserted": 2}
+
+    monkeypatch.setattr(worker, "post_check_batch", post)
+    return out
+
+
+def test_check_items_posts_one_batch(check_sink: list[dict[str, object]]):
+    llm = FakeChecker([ContentCheckResult("maintenance", "down"), LLMContentError("garbled")])
+    batch: list[dict[str, object]] = [ITEM, {"scrape_result_id": "8", "url": "https://y.gov", "text": "hi"}]
+    assert worker.check_items(batch, llm, "m", "c1") == "ok"
+    (payload,) = check_sink
+    checks = payload["checks"]
+    assert isinstance(checks, list)
+    assert [(c["scrape_result_id"], c["kind"]) for c in checks] == [(7, "maintenance"), (8, "content")]
+
+
+def test_check_items_system_error_posts_nothing(check_sink: list[dict[str, object]]):
+    llm = FakeChecker([LLMSystemError("down")])
+    assert worker.check_items([ITEM], llm, "m", "c1") == "system_error"
+    assert check_sink == []
+
+
+def test_reported_prompt_version():
+    assert worker.reported_prompt_version("v2", None) == "v2"
+    assert worker.reported_prompt_version("v2", False) == "v2"
+    assert worker.reported_prompt_version("v2", True) == "v2+think"
+    assert worker.reported_prompt_version("v2", True, "x1") == "v2+think+x1"
+
+
+def test_findings_only_extracted_for_flagged_chunks(sink: dict[str, list[object]]):
+    promo = ClassificationResult(label="neutral", score=0.5, rationale="r", partisan_quote="p")
+    llm = FakeLLM([NEUTRAL, PARTISAN, promo])
+    levels: list[str] = []
+
+    def extract(chunk: str, level: str) -> list[Finding]:
+        levels.append(level)
+        return [Finding(quote="q", type="praise")]
+
+    llm.extract = extract
+    assert worker.process_item(ITEM, llm, "m", "v2+x1", 4000, findings_on=True) == "ok"
+    assert levels == ["partisan", "promotional"]
+    (payload,) = sink["batches"]
+    assert isinstance(payload, dict)
+    assert [c["findings"] for c in payload["chunks"]] == [[], [{"quote": "q", "type": "praise"}],
+                                                          [{"quote": "q", "type": "praise"}]]
+
+
+def test_chunk_payload_includes_findings_only_when_present():
+    assert "findings" not in worker.chunk_payload(0, NEUTRAL)
+    r = ClassificationResult(label="partisan", score=1.0, rationale="r", partisan_quote="q",
+                             findings=[Finding(quote="q", type="slogan")])
+    assert worker.chunk_payload(2, r)["findings"] == [{"quote": "q", "type": "slogan"}]
