@@ -171,9 +171,9 @@ def reported_prompt_version(prompt_version: str, thinking: bool | None, findings
 def with_findings(chunk: str, r: ClassificationResult, llm: LLMClient) -> ClassificationResult:
     """Typed phrases for a flagged chunk; a neutral chunk gets []. Raises like classify."""
     if r.label == "partisan":
-        return replace(r, findings=llm.extract(chunk, "partisan"))
+        return replace(r, findings=llm.extract(chunk, "partisan", r.partisan_quote))
     if r.score > 0:
-        return replace(r, findings=llm.extract(chunk, "promotional"))
+        return replace(r, findings=llm.extract(chunk, "promotional", r.partisan_quote))
     return replace(r, findings=[])
 
 

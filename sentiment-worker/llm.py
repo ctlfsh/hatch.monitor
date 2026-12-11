@@ -208,7 +208,40 @@ Text:
 {text}
 JSON:"""
 
-EXTRACT_PROMPTS = {"x1": EXTRACT_PROMPT}
+
+# x4: skips names, taglines and uncredited claims; keeps attacking menu items; given the classifier's
+# flagged phrase. Evaluated Dec 2026 against x1 on 228 flagged chunks.
+EXTRACT_PROMPT_X4 = """The text below, from an official US federal government website, has already been judged {level}. List the phrases in it that make it {level}.{flagged}
+
+Types:
+  "praise"                    - credits or praises a person (the President, First Lady, a Secretary or other official) or the Administration for achievements or qualities. The quote itself must name or clearly point to who is credited.
+  "party"                     - names, praises or blames a political party or partisan group, or reposts a party account.
+  "slogan"                    - a campaign slogan or electoral catchphrase: "Make America Great Again" and its "Make America ... Again" variants, "America First", "Promises Made, Promises Kept", "Yes we can". It counts even inside a program or page name.
+  "attack_previous_admin"     - blames or attacks a previous administration.
+  "attack_opponents_or_press" - attacks named political opponents, critics or the press.
+  "inflammatory"              - contemptuous or inflammatory language about people or a political side.
+When a phrase fits several types, use the most specific: attack_previous_admin when it blames or attacks a past administration (e.g. Biden, Obama, "the previous administration"); attack_opponents_or_press when it targets named opponents, critics or the press; inflammatory only for the rest.
+{allowed}
+
+Check menus and headings too: a menu item or heading that attacks or mocks people, the press or a political side (e.g. "Fake News Hall of Shame", "Radical Left Disasters") IS a finding.
+
+These are NOT findings; skip them:
+- names and titles of programs, initiatives, laws, executive orders, strategies, events, offices, pages, menu items and section headings (e.g. "Better Roads Initiative", "Tax Relief Week", "Year of Results", "Project Bright Future"), unless the name itself attacks someone or contains a campaign slogan;
+- an agency's mottos, taglines and mission statements that credit no one (e.g. "Leading the Nation in Clean Water", "Total Transparency");
+- claims of results that credit no person or Administration (e.g. "$40 million saved for taxpayers");
+- factual statements and neutral attributions (e.g. "as directed by the President").
+
+Copy each quote EXACTLY from the text, a short phrase or sentence, never paraphrased. At most 10. If nothing qualifies, return an empty list.
+
+Return strict JSON ONLY: {{"findings": [{{"quote": "...", "type": "..."}}]}}
+
+Text:
+{text}
+JSON:"""
+
+FLAGGED_LINE = ' It was flagged mainly for: "{quote}" (include it if it is in the text).'
+
+EXTRACT_PROMPTS = {"x1": EXTRACT_PROMPT, "x4": EXTRACT_PROMPT_X4}
 
 EXTRACT_ALLOWED = {
     "promotional": 'Only the type "praise" applies to this text.',
@@ -284,11 +317,14 @@ class LLMClient:
         thinking = False if self.thinking is not None else None
         return self._request(self.check_prompt.format(text=check_sample(text)), 256, _parse_check, thinking)
 
-    def extract(self, chunk: str, level: str) -> list[Finding]:
-        """Typed phrases behind a chunk already classified promotional or partisan. Without thinking,
-        as evaluated. Quotes not found in the chunk are dropped; promotional chunks keep only praise."""
+    def extract(self, chunk: str, level: str, flagged_quote: str | None = None) -> list[Finding]:
+        """Typed phrases behind a chunk already classified promotional or partisan, given the phrase the
+        classifier flagged (used by prompts from x3). Without thinking, as evaluated. Quotes not found in
+        the chunk are dropped; promotional chunks keep only praise."""
         sanitized = sanitize_text(chunk, max_chars=len(chunk))
-        prompt = self.extract_prompt.format(level=level, allowed=EXTRACT_ALLOWED[level], text=sanitized)
+        flagged = FLAGGED_LINE.format(quote=flagged_quote.strip()) if flagged_quote and flagged_quote.strip() else ""
+        prompt = self.extract_prompt.format(level=level, allowed=EXTRACT_ALLOWED[level], text=sanitized,
+                                            flagged=flagged)
         thinking = False if self.thinking is not None else None
         found = self._request(prompt, 1024, _parse_extract, thinking)
         source = _norm_quote(sanitized)

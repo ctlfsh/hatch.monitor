@@ -235,6 +235,16 @@ def test_extract_promotional_keeps_only_praise(monkeypatch: pytest.MonkeyPatch):
     assert [(f.quote, f.type) for f in r] == [("great job", "praise")]
 
 
+def test_extract_x4_names_the_flagged_phrase_and_x1_ignores_it(monkeypatch: pytest.MonkeyPatch):
+    seen = capture(monkeypatch, '{"findings": []}')
+    LLMClient("openai", "m", "k", "http://x", findings_version="x4").extract("Media {Offenders}", "partisan", " Media {Offenders} ")
+    LLMClient("openai", "m", "k", "http://x", findings_version="x4").extract("text", "partisan", None)
+    LLMClient("openai", "m", "k", "http://x", findings_version="x1").extract("text", "partisan", "Media Offenders")
+    assert 'It was flagged mainly for: "Media {Offenders}"' in seen[0].prompt
+    assert "flagged mainly" not in seen[1].prompt and "{flagged}" not in seen[1].prompt
+    assert "flagged mainly" not in seen[2].prompt
+
+
 def test_check_never_thinks(monkeypatch: pytest.MonkeyPatch):
     c = LLMClient("openai", "m", "k", "http://x", thinking=True)
     seen = capture(monkeypatch, '{"kind": "content", "reason": "r"}')
