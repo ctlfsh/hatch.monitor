@@ -14,6 +14,21 @@ from dotenv import load_dotenv
 CISA_URL = "https://raw.githubusercontent.com/cisagov/dotgov-data/main/current-federal.csv"
 MIN_ROW_COUNT = 1000
 STALE_DAYS = 7
+# A domain missing from the CISA list this many days is treated as deregistered and its URL deactivated.
+DEREGISTER_AFTER_DAYS = int(os.environ.get("DEREGISTER_AFTER_DAYS", "3"))
+# More than this share of domains vanishing at once looks like a CISA data problem: deactivate nothing.
+MAX_DEREGISTER_SHARE = 0.02
+# Category for a domain the first time it is inserted; migration 007 sets the same for existing rows.
+# Only 'agency' sites count toward partisan totals. Change one later with
+# UPDATE domains SET site_category = '...' WHERE domain = '...'; sync never overwrites it.
+INITIAL_CATEGORIES = {
+    "obamawhitehouse.gov": "archive",
+    "trumpwhitehouse.gov": "archive",
+    "bidenwhitehouse.gov": "archive",
+    "voa.gov": "news",
+    "doc.gov": "alias",
+    "internet4all.gov": "alias",
+}
 
 
 def load_env():
@@ -83,8 +98,9 @@ def sync(rows, db_url, dry_run, run_start):
                     security_contact = r.get("Security contact email", "").strip() or None
 
                     cur.execute("""
-                        INSERT INTO domains (domain, organization, city, state, domain_type, security_contact, first_seen_at, last_seen_at)
-                        VALUES (%s, %s, %s, %s, %s, %s, now(), now())
+                        INSERT INTO domains (domain, organization, city, state, domain_type, security_contact,
+                                             site_category, first_seen_at, last_seen_at)
+                        VALUES (%s, %s, %s, %s, %s, %s, %s, now(), now())
                         ON CONFLICT (domain) DO UPDATE SET
                             organization     = EXCLUDED.organization,
                             city             = EXCLUDED.city,
@@ -92,7 +108,8 @@ def sync(rows, db_url, dry_run, run_start):
                             domain_type      = EXCLUDED.domain_type,
                             security_contact = EXCLUDED.security_contact,
                             last_seen_at     = now()
-                    """, (domain, organization, city, state, domain_type, security_contact))
+                    """, (domain, organization, city, state, domain_type, security_contact,
+                          INITIAL_CATEGORIES.get(domain, "agency")))
                     domains_upserted += 1
 
                     # Never touches `active`, so manual deactivations survive the daily sync.
@@ -120,6 +137,8 @@ def sync(rows, db_url, dry_run, run_start):
                 not_seen_row = cur.fetchone()
                 not_seen = not_seen_row[0] if not_seen_row else 0
 
+                reactivated, deactivated, skipped = apply_deregistrations(cur, run_start)
+
         print(f"Domains upserted:  {domains_upserted}")
         print(f"URLs inserted:     {urls_inserted}")
         print(f"URLs updated:      {urls_updated}")
@@ -128,8 +147,45 @@ def sync(rows, db_url, dry_run, run_start):
             print(f"WARNING: {not_seen} domain(s) not seen this run (last_seen_at < run start) — possible deregistrations")
         else:
             print("All known domains seen in this CISA pull.")
+        for url in reactivated:
+            print(f"Reactivated (back on the CISA list): {url}")
+        for url in deactivated:
+            print(f"Deactivated (off the CISA list for {DEREGISTER_AFTER_DAYS}+ days): {url}")
+        if skipped:
+            print(f"WARNING: {skipped} URL(s) look deregistered, more than {MAX_DEREGISTER_SHARE:.0%} of domains "
+                  "at once — possible CISA data problem, none deactivated")
     finally:
         conn.close()
+
+
+def apply_deregistrations(cur, run_start) -> tuple[list[str], list[str], int]:
+    """Reactivate URLs whose domain is back on the list; deactivate those of domains missing for
+    DEREGISTER_AFTER_DAYS. Hand-deactivated URLs (deactivated_reason NULL) are never touched.
+    Returns (reactivated, deactivated, skipped_count)."""
+    cur.execute("""
+        UPDATE urls u SET active = true, deactivated_reason = NULL, updated_at = now()
+          FROM domains d
+         WHERE d.domain = u.domain AND d.last_seen_at >= %s AND u.deactivated_reason = 'deregistered'
+        RETURNING u.url
+    """, (run_start,))
+    reactivated = sorted(r[0] for r in cur.fetchall())
+
+    cur.execute("""
+        SELECT u.url FROM urls u JOIN domains d ON d.domain = u.domain
+         WHERE u.active AND d.last_seen_at < now() - make_interval(days => %s)
+    """, (DEREGISTER_AFTER_DAYS,))
+    candidates = sorted(r[0] for r in cur.fetchall())
+    cur.execute("SELECT COUNT(*) FROM domains")
+    total_row = cur.fetchone()
+    total = total_row[0] if total_row else 0
+    if len(candidates) > max(10, MAX_DEREGISTER_SHARE * total):
+        return reactivated, [], len(candidates)
+    if candidates:
+        cur.execute("""
+            UPDATE urls SET active = false, deactivated_reason = 'deregistered', updated_at = now()
+             WHERE url = ANY(%s)
+        """, (candidates,))
+    return reactivated, candidates, 0
 
 
 def main():

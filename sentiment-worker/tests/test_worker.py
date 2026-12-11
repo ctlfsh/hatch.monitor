@@ -130,14 +130,17 @@ def test_findings_only_extracted_for_flagged_chunks(sink: dict[str, list[object]
     promo = ClassificationResult(label="neutral", score=0.5, rationale="r", partisan_quote="p")
     llm = FakeLLM([NEUTRAL, PARTISAN, promo])
     levels: list[str] = []
+    flagged: list[str | None] = []
 
-    def extract(chunk: str, level: str) -> list[Finding]:
+    def extract(chunk: str, level: str, flagged_quote: str | None = None) -> list[Finding]:
         levels.append(level)
+        flagged.append(flagged_quote)
         return [Finding(quote="q", type="praise")]
 
     llm.extract = extract
     assert worker.process_item(ITEM, llm, "m", "v2+x1", 4000, findings_on=True) == "ok"
     assert levels == ["partisan", "promotional"]
+    assert flagged == [PARTISAN.partisan_quote, "p"]
     (payload,) = sink["batches"]
     assert isinstance(payload, dict)
     assert [c["findings"] for c in payload["chunks"]] == [[], [{"quote": "q", "type": "praise"}],

@@ -81,7 +81,8 @@ def chunk_text(text: str, chunk_chars: int = 4000) -> list[str]:
 # ---------------------------------------------------------------------------
 
 FINDING_TYPES = frozenset({"party", "slogan", "attack_previous_admin", "attack_opponents_or_press",
-                           "inflammatory", "praise"})
+                           "inflammatory", "praise", "presidential_branding"})
+PROMOTIONAL_FINDING_TYPES = frozenset({"praise", "presidential_branding"})
 MAX_FINDINGS = 10
 
 
@@ -157,7 +158,46 @@ Text:
 {text}
 JSON:"""
 
-PROMPTS = {"v1": PROMPT_TEMPLATE, "v2": PROMPT_V2}
+# v3: v2, plus a program or site the Administration branded with the sitting President's name is
+# promotional; names set by law (Trump Accounts) stay neutral.
+PROMPT_V3 = """You review text scraped from an official US federal government website (navigation menus, headlines and body text are all included). Decide whether the site is using official channels for political messaging.
+
+Classify the text into exactly one level:
+
+"partisan" - any of:
+  - names, praises or blames a political party or partisan group, or reposts a party account (e.g. "Democrats", "Republicans", "@SenateGOP", "the radical left");
+  - campaign slogans or electoral language used as rhetoric (e.g. "Make America Great Again", "Promises Made, Promises Kept", "America First" as a slogan, "re-elect", urging votes);
+  - blames or attacks a previous administration, named political opponents, or the press (e.g. "the disastrous policies of the Biden administration", "media offenders", "fake news");
+  - contemptuous or inflammatory characterizations of people or a political side (e.g. "invaders", "deep state", "radical agenda", "mutilation", "escape from socialism").
+  Menu items and headlines count just like body text.
+
+"promotional" - praises or credits the President, First Lady, an official or the Administration by name for achievements, or frames agency work as delivering the President's agenda (e.g. "Thanks to President Trump, prices are down", "365 days of wins", "a new golden age", "delivering on President Biden's promise"), without any partisan element above. Also promotional: a program, product or website the Administration branded with the sitting President's name (e.g. "TrumpRx", "Trump Gold Card", "Trump IRA", "Trump TV"), even when it is only named or linked.
+
+"neutral" - services, programs, data, news and factual statements, INCLUDING: program names set by law, even when they contain the President's name ("Trump Accounts", created by statute); program names that contain anyone else's name; citing an executive order by its title; factual attribution ("the President signed..."); presidential library and historical content; generic statements about fighting fraud or crime.
+
+Return strict JSON ONLY with keys:
+  level ∈ ["neutral","promotional","partisan"],
+  label ∈ ["partisan","neutral"] (partisan only when level is "partisan"),
+  rationale (one short sentence),
+  partisan_quote (exact quote for promotional or partisan, else null).
+
+Examples:
+Text: "Home | Services | Newsroom | Fake News Hall of Shame | Contact"
+JSON: {{"level":"partisan","label":"partisan","rationale":"Menu item attacks the press.","partisan_quote":"Fake News Hall of Shame"}}
+Text: "Under the President's leadership, the Department delivered record results in its first year."
+JSON: {{"level":"promotional","label":"neutral","rationale":"Credits the President for achievements; no partisan element.","partisan_quote":"Under the President's leadership, the Department delivered record results"}}
+Text: "Open a Trump Account for your child and receive a $1,000 deposit from Treasury."
+JSON: {{"level":"neutral","label":"neutral","rationale":"Describes a statutory program by its official name.","partisan_quote":null}}
+Text: "Farmers are still recovering from the reckless policies of the last administration."
+JSON: {{"level":"partisan","label":"partisan","rationale":"Blames the previous administration.","partisan_quote":"the reckless policies of the last administration"}}
+Text: "Pursuant to Executive Order 14000, Restoring Common Sense to Federal Hiring, this page has been archived."
+JSON: {{"level":"neutral","label":"neutral","rationale":"Cites an executive order by its title.","partisan_quote":null}}
+
+Text:
+{text}
+JSON:"""
+
+PROMPTS = {"v1": PROMPT_TEMPLATE, "v2": PROMPT_V2, "v3": PROMPT_V3}
 
 LEVEL_SCORES = {"partisan": 1.0, "promotional": 0.5, "neutral": 0.0}
 
@@ -208,12 +248,80 @@ Text:
 {text}
 JSON:"""
 
-EXTRACT_PROMPTS = {"x1": EXTRACT_PROMPT}
+
+# x4: skips names, taglines and uncredited claims; keeps attacking menu items; given the classifier's
+# flagged phrase. Evaluated Dec 2026 against x1 on 228 flagged chunks.
+EXTRACT_PROMPT_X4 = """The text below, from an official US federal government website, has already been judged {level}. List the phrases in it that make it {level}.{flagged}
+
+Types:
+  "praise"                    - credits or praises a person (the President, First Lady, a Secretary or other official) or the Administration for achievements or qualities. The quote itself must name or clearly point to who is credited.
+  "party"                     - names, praises or blames a political party or partisan group, or reposts a party account.
+  "slogan"                    - a campaign slogan or electoral catchphrase: "Make America Great Again" and its "Make America ... Again" variants, "America First", "Promises Made, Promises Kept", "Yes we can". It counts even inside a program or page name.
+  "attack_previous_admin"     - blames or attacks a previous administration.
+  "attack_opponents_or_press" - attacks named political opponents, critics or the press.
+  "inflammatory"              - contemptuous or inflammatory language about people or a political side.
+When a phrase fits several types, use the most specific: attack_previous_admin when it blames or attacks a past administration (e.g. Biden, Obama, "the previous administration"); attack_opponents_or_press when it targets named opponents, critics or the press; inflammatory only for the rest.
+{allowed}
+
+Check menus and headings too: a menu item or heading that attacks or mocks people, the press or a political side (e.g. "Fake News Hall of Shame", "Radical Left Disasters") IS a finding.
+
+These are NOT findings; skip them:
+- names and titles of programs, initiatives, laws, executive orders, strategies, events, offices, pages, menu items and section headings (e.g. "Better Roads Initiative", "Tax Relief Week", "Year of Results", "Project Bright Future"), unless the name itself attacks someone or contains a campaign slogan;
+- an agency's mottos, taglines and mission statements that credit no one (e.g. "Leading the Nation in Clean Water", "Total Transparency");
+- claims of results that credit no person or Administration (e.g. "$40 million saved for taxpayers");
+- factual statements and neutral attributions (e.g. "as directed by the President").
+
+Copy each quote EXACTLY from the text, a short phrase or sentence, never paraphrased. At most 10. If nothing qualifies, return an empty list.
+
+Return strict JSON ONLY: {{"findings": [{{"quote": "...", "type": "..."}}]}}
+
+Text:
+{text}
+JSON:"""
+
+FLAGGED_LINE = ' It was flagged mainly for: "{quote}" (include it if it is in the text).'
+
+# x5: x4 plus the presidential_branding type, for use with prompt v3.
+EXTRACT_PROMPT_X5 = """The text below, from an official US federal government website, has already been judged {level}. List the phrases in it that make it {level}.{flagged}
+
+Types:
+  "praise"                    - credits or praises a person (the President, First Lady, a Secretary or other official) or the Administration for achievements or qualities. The quote itself must name or clearly point to who is credited.
+  "party"                     - names, praises or blames a political party or partisan group, or reposts a party account.
+  "slogan"                    - a campaign slogan or electoral catchphrase: "Make America Great Again" and its "Make America ... Again" variants, "America First", "Promises Made, Promises Kept", "Yes we can". It counts even inside a program or page name.
+  "attack_previous_admin"     - blames or attacks a previous administration.
+  "attack_opponents_or_press" - attacks named political opponents, critics or the press.
+  "inflammatory"              - contemptuous or inflammatory language about people or a political side.
+  "presidential_branding"     - a program, product or website the Administration branded with the sitting President's name (e.g. "TrumpRx", "Trump Gold Card"); not program names set by law such as "Trump Accounts".
+When a phrase fits several types, use the most specific: attack_previous_admin when it blames or attacks a past administration (e.g. Biden, Obama, "the previous administration"); attack_opponents_or_press when it targets named opponents, critics or the press; inflammatory only for the rest.
+{allowed}
+
+Check menus and headings too: a menu item or heading that attacks or mocks people, the press or a political side (e.g. "Fake News Hall of Shame", "Radical Left Disasters") IS a finding.
+
+These are NOT findings; skip them:
+- names and titles of programs, initiatives, laws, executive orders, strategies, events, offices, pages, menu items and section headings (e.g. "Better Roads Initiative", "Tax Relief Week", "Year of Results", "Project Bright Future"), unless the name itself attacks someone, contains a campaign slogan or is presidential_branding;
+- an agency's mottos, taglines and mission statements that credit no one (e.g. "Leading the Nation in Clean Water", "Total Transparency");
+- claims of results that credit no person or Administration (e.g. "$40 million saved for taxpayers");
+- factual statements and neutral attributions (e.g. "as directed by the President").
+
+Copy each quote EXACTLY from the text, a short phrase or sentence, never paraphrased. At most 10. If nothing qualifies, return an empty list.
+
+Return strict JSON ONLY: {{"findings": [{{"quote": "...", "type": "..."}}]}}
+
+Text:
+{text}
+JSON:"""
+
+EXTRACT_PROMPTS = {"x1": EXTRACT_PROMPT, "x4": EXTRACT_PROMPT_X4, "x5": EXTRACT_PROMPT_X5}
 
 EXTRACT_ALLOWED = {
     "promotional": 'Only the type "praise" applies to this text.',
     "partisan": 'Use any type; include praise phrases too if present.',
 }
+EXTRACT_ALLOWED_X5 = {
+    "promotional": 'Only the types "praise" and "presidential_branding" apply to this text.',
+    "partisan": "Use any type; include praise and presidential_branding phrases too if present.",
+}
+EXTRACT_ALLOWED_BY_VERSION = {"x1": EXTRACT_ALLOWED, "x4": EXTRACT_ALLOWED, "x5": EXTRACT_ALLOWED_X5}
 
 
 @dataclass
@@ -258,6 +366,7 @@ class LLMClient:
         if findings_version not in EXTRACT_PROMPTS:
             raise ValueError(f"unknown findings_version {findings_version!r}; known: {sorted(EXTRACT_PROMPTS)}")
         self.extract_prompt = EXTRACT_PROMPTS[findings_version]
+        self.extract_allowed = EXTRACT_ALLOWED_BY_VERSION[findings_version]
         self.backend = backend
         self.prompt = PROMPTS[prompt_version]
         self.check_prompt = CHECK_PROMPTS[check_version]
@@ -284,16 +393,19 @@ class LLMClient:
         thinking = False if self.thinking is not None else None
         return self._request(self.check_prompt.format(text=check_sample(text)), 256, _parse_check, thinking)
 
-    def extract(self, chunk: str, level: str) -> list[Finding]:
-        """Typed phrases behind a chunk already classified promotional or partisan. Without thinking,
-        as evaluated. Quotes not found in the chunk are dropped; promotional chunks keep only praise."""
+    def extract(self, chunk: str, level: str, flagged_quote: str | None = None) -> list[Finding]:
+        """Typed phrases behind a chunk already classified promotional or partisan, given the phrase the
+        classifier flagged (used by prompts from x3). Without thinking, as evaluated. Quotes not found in
+        the chunk are dropped; promotional chunks keep only praise and presidential_branding."""
         sanitized = sanitize_text(chunk, max_chars=len(chunk))
-        prompt = self.extract_prompt.format(level=level, allowed=EXTRACT_ALLOWED[level], text=sanitized)
+        flagged = FLAGGED_LINE.format(quote=flagged_quote.strip()) if flagged_quote and flagged_quote.strip() else ""
+        prompt = self.extract_prompt.format(level=level, allowed=self.extract_allowed[level], text=sanitized,
+                                            flagged=flagged)
         thinking = False if self.thinking is not None else None
         found = self._request(prompt, 1024, _parse_extract, thinking)
         source = _norm_quote(sanitized)
         return [f for f in found
-                if _norm_quote(f.quote) in source and (level == "partisan" or f.type == "praise")]
+                if _norm_quote(f.quote) in source and (level == "partisan" or f.type in PROMOTIONAL_FINDING_TYPES)]
 
     def _request(self, user_content: str, max_tokens: int, parse: Callable[[str], T],
                  thinking: bool | None) -> T:
