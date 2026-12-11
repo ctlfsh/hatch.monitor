@@ -375,12 +375,13 @@ async def record_sentiment_failure(
 
 ATTEMPTS_CTE = f"""
     attempts AS (
-        SELECT o.cycle_started_at, o.url_id, o.scraped_by, true AS ok, false AS blocked,
+        SELECT o.cycle_started_at, o.url_id, o.scraped_by, true AS ok, false AS blocked, false AS no_website,
                COALESCE({latest_check_kind("o.scrape_result_id")}, 'content') <> 'content' AS not_content
           FROM scrape_observations o WHERE o.cycle_started_at IS NOT NULL
         UNION ALL
         SELECT cycle_started_at, url_id, scraped_by, false AS ok,
                (error LIKE 'blocked:%' OR error IN ('HTTP 401', 'HTTP 403', 'HTTP 429')) AS blocked,
+               error LIKE 'no website:%' AS no_website,
                false AS not_content
           FROM scrape_results WHERE text_hash IS NULL AND cycle_started_at IS NOT NULL
     )"""
@@ -417,6 +418,7 @@ async def get_status(
                 WITH {ATTEMPTS_CTE},
                 resolved AS (
                     SELECT url_id, bool_or(ok) AS has_success, bool_or(blocked) AS any_blocked,
+                           bool_or(no_website) AS any_no_website,
                            bool_and(not_content) FILTER (WHERE ok) AS only_not_content
                     FROM attempts WHERE cycle_started_at = $1 GROUP BY url_id
                 )
@@ -425,6 +427,7 @@ async def get_status(
                     COUNT(*) FILTER (WHERE has_success)     AS good,
                     COUNT(*) FILTER (WHERE NOT has_success) AS failed,
                     COUNT(*) FILTER (WHERE NOT has_success AND any_blocked) AS blocked,
+                    COUNT(*) FILTER (WHERE NOT has_success AND any_no_website AND NOT any_blocked) AS no_website,
                     COUNT(*) FILTER (WHERE has_success AND only_not_content) AS not_content
                 FROM resolved
             """, cycle_started_at)
@@ -433,16 +436,18 @@ async def get_status(
                 'good':   this_run_row['good'],
                 'failed': this_run_row['failed'],
                 'blocked': this_run_row['blocked'],
+                'no_website': this_run_row['no_website'],
                 'not_content': this_run_row['not_content'],
             }
         else:
-            this_run = {'total': 0, 'good': 0, 'failed': 0, 'blocked': 0, 'not_content': 0}
+            this_run = {'total': 0, 'good': 0, 'failed': 0, 'blocked': 0, 'no_website': 0, 'not_content': 0}
 
         all_time_row = await conn.fetchrow(f"""
             WITH {ATTEMPTS_CTE},
             resolved AS (
                 SELECT cycle_started_at, url_id, bool_or(ok) AS has_success,
                        bool_or(blocked) AS any_blocked,
+                       bool_or(no_website) AS any_no_website,
                        bool_and(not_content) FILTER (WHERE ok) AS only_not_content
                 FROM attempts GROUP BY cycle_started_at, url_id
             )
@@ -451,6 +456,7 @@ async def get_status(
                 COUNT(*) FILTER (WHERE has_success)     AS good,
                 COUNT(*) FILTER (WHERE NOT has_success) AS failed,
                 COUNT(*) FILTER (WHERE NOT has_success AND any_blocked) AS blocked,
+                    COUNT(*) FILTER (WHERE NOT has_success AND any_no_website AND NOT any_blocked) AS no_website,
                 COUNT(*) FILTER (WHERE has_success AND only_not_content) AS not_content
             FROM resolved
         """)
@@ -459,6 +465,7 @@ async def get_status(
             'good':   all_time_row['good'],
             'failed': all_time_row['failed'],
             'blocked': all_time_row['blocked'],
+            'no_website': all_time_row['no_website'],
             'not_content': all_time_row['not_content'],
         }
 

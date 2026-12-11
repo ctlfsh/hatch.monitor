@@ -1,4 +1,4 @@
-from proc import classify_outcome, is_browser_error_url, run_in_subprocess
+from proc import classify_outcome, is_browser_error_url, no_website_error, run_in_subprocess, should_try_www, www_url
 from tests.helpers import exit_silently, put_payload, sleep_forever
 
 
@@ -35,3 +35,27 @@ def test_browser_error_url():
     assert is_browser_error_url("chrome-error://chromewebdata/")
     assert is_browser_error_url("about:neterror?e=dnsNotFound")
     assert not is_browser_error_url("https://esc.gov/")
+
+
+def test_www_url():
+    assert www_url("https://example.gov") == "https://www.example.gov"
+    assert www_url("https://example.gov/a?b=1") == "https://www.example.gov/a?b=1"
+    assert www_url("https://www.example.gov") is None
+    assert www_url("ftp://example.gov") is None
+    assert www_url("example.gov") is None
+
+
+def test_should_try_www():
+    assert should_try_www("NavigationError: Page.goto: net::ERR_NAME_NOT_RESOLVED at https://pci.gov/")
+    assert should_try_www("Page.goto: net::ERR_CERT_COMMON_NAME_INVALID at https://wapa.gov/")
+    assert not should_try_www("fetch timed out after 60s")
+    assert not should_try_www("blocked: HTTP 403")
+    assert not should_try_www(None)
+
+
+def test_no_website_error():
+    dns = "Page.goto: net::ERR_NAME_NOT_RESOLVED at https://pci.gov/"
+    www_dns = "Page.goto: net::ERR_NAME_NOT_RESOLVED at https://www.pci.gov/"
+    assert no_website_error(dns, www_dns, "pci.gov") == "no website: neither pci.gov nor www.pci.gov resolves"
+    assert no_website_error(dns, "fetch timed out after 60s", "pci.gov") is None
+    assert no_website_error("Page.goto: net::ERR_CERT_COMMON_NAME_INVALID", www_dns, "pci.gov") is None
