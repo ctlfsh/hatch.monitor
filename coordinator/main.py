@@ -109,6 +109,11 @@ async def lifespan(app: FastAPI):
     except Exception:
         log.warning("cycle_state table not found or unreadable — cycle_started_at set to None")
         app.state.cycle_started_at = None
+    latest = await db.latest_sentiment_version(pool)
+    if latest is not None:
+        _sentiment_target.update(model=latest[0], prompt_version=latest[1])
+    log.info("Status counts sentiment for model=%s prompt_version=%s until a worker asks for work",
+             _sentiment_target["model"], _sentiment_target["prompt_version"])
     asyncio.create_task(reclaim_loop())
     yield
     await db.close_pool()

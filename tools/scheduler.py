@@ -13,7 +13,8 @@ COORDINATOR_URL = os.environ["COORDINATOR_URL"]
 ADMIN_KEY = os.environ["ADMIN_KEY"]
 ALERT_WEBHOOK_URL = os.environ.get("ALERT_WEBHOOK_URL")
 HEALTHCHECK_PING_URL = os.environ.get("HEALTHCHECK_PING_URL")
-ALERT_FAILED_PCT = float(os.environ.get("ALERT_FAILED_PCT", 15))
+ALERT_FAILED_PCT = float(os.environ.get("ALERT_FAILED_PCT", 40))
+ALERT_NEW_FAILURES = int(os.environ.get("ALERT_NEW_FAILURES", 25))
 ALERT_UNCLASSIFIED = int(os.environ.get("ALERT_UNCLASSIFIED", 200))
 CHECK_EVERY_SECONDS = int(os.environ.get("SCHEDULER_CHECK_SECONDS", 300))
 
@@ -79,9 +80,11 @@ def previous_cycle_summary() -> dict[str, dict[str, int]] | None:
 def summary_message(prev: dict[str, dict[str, int]]) -> str:
     t, s = prev["this_run"], prev["sentiment_runs"]
     pct_failed = 100 * t["failed"] / max(t["total"], 1)
+    newly = t.get("newly_failed", 0)
     msg = (f"sentimentor daily: last cycle {t['good']}/{t['total']} ok, {t['failed']} failed "
-           f"({pct_failed:.0f}%), unclassified={s['unclassified']}")
-    if pct_failed > ALERT_FAILED_PCT or s["unclassified"] > ALERT_UNCLASSIFIED:
+           f"({pct_failed:.0f}%; {newly} newly failing, {t.get('no_website', 0)} no website, "
+           f"{t.get('blocked', 0)} blocked), unclassified={s['unclassified']}")
+    if pct_failed > ALERT_FAILED_PCT or newly > ALERT_NEW_FAILURES or s["unclassified"] > ALERT_UNCLASSIFIED:
         msg = "⚠ " + msg
     return msg
 
