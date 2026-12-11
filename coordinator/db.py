@@ -387,6 +387,13 @@ ATTEMPTS_CTE = f"""
     )"""
 
 
+async def latest_sentiment_version(pool: asyncpg.Pool) -> tuple[str, str] | None:
+    """(model, prompt_version) of the most recently stored classification, if any."""
+    row = await pool.fetchrow(
+        "SELECT model, prompt_version FROM sentiment_runs ORDER BY created_at DESC, id DESC LIMIT 1")
+    return (row["model"], row["prompt_version"]) if row else None
+
+
 async def get_status(
     pool: asyncpg.Pool,
     cycle_started_at: datetime | None = None,
@@ -431,16 +438,32 @@ async def get_status(
                     COUNT(*) FILTER (WHERE has_success AND only_not_content) AS not_content
                 FROM resolved
             """, cycle_started_at)
+            # URLs that failed this run but worked in the run before: the ones worth an alert,
+            # unlike the same dead domains failing every day.
+            newly_failed = await conn.fetchval(f"""
+                WITH {ATTEMPTS_CTE},
+                prev AS (SELECT MAX(cycle_started_at) AS c FROM attempts WHERE cycle_started_at < $1),
+                resolved AS (
+                    SELECT cycle_started_at, url_id, bool_or(ok) AS ok FROM attempts
+                    WHERE cycle_started_at = $1 OR cycle_started_at = (SELECT c FROM prev)
+                    GROUP BY cycle_started_at, url_id
+                )
+                SELECT COUNT(*) FROM resolved cur
+                JOIN resolved p ON p.url_id = cur.url_id AND p.cycle_started_at = (SELECT c FROM prev)
+                WHERE cur.cycle_started_at = $1 AND NOT cur.ok AND p.ok
+            """, cycle_started_at)
             this_run = {
                 'total':  this_run_row['total'],
                 'good':   this_run_row['good'],
                 'failed': this_run_row['failed'],
                 'blocked': this_run_row['blocked'],
                 'no_website': this_run_row['no_website'],
+                'newly_failed': newly_failed,
                 'not_content': this_run_row['not_content'],
             }
         else:
-            this_run = {'total': 0, 'good': 0, 'failed': 0, 'blocked': 0, 'no_website': 0, 'not_content': 0}
+            this_run = {'total': 0, 'good': 0, 'failed': 0, 'blocked': 0, 'no_website': 0, 'not_content': 0,
+                        'newly_failed': 0}
 
         all_time_row = await conn.fetchrow(f"""
             WITH {ATTEMPTS_CTE},
