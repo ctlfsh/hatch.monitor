@@ -217,7 +217,8 @@ class ScrapeResult(BaseModel):
 
 class Finding(BaseModel):
     quote: str = Field(min_length=1, max_length=500)
-    type: Literal["party", "slogan", "attack_previous_admin", "attack_opponents_or_press", "inflammatory", "praise"]
+    type: Literal["party", "slogan", "attack_previous_admin", "attack_opponents_or_press", "inflammatory", "praise",
+                  "presidential_branding"]
 
 
 class ChunkResult(BaseModel):

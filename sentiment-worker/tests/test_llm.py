@@ -245,6 +245,23 @@ def test_extract_x4_names_the_flagged_phrase_and_x1_ignores_it(monkeypatch: pyte
     assert "flagged mainly" not in seen[2].prompt
 
 
+def test_extract_x5_keeps_branding_on_promotional_chunks(monkeypatch: pytest.MonkeyPatch):
+    seen = capture(monkeypatch, json.dumps({"findings": [{"quote": "TrumpRx", "type": "presidential_branding"},
+                                                         {"quote": "great job", "type": "praise"},
+                                                         {"quote": "bad guys", "type": "inflammatory"}]}))
+    r = LLMClient("openai", "m", "k", "http://x", findings_version="x5").extract(
+        "TrumpRx: great job, bad guys", "promotional")
+    assert [f.type for f in r] == ["presidential_branding", "praise"]
+    assert '"praise" and "presidential_branding" apply' in seen[0].prompt
+
+
+def test_v3_prompt_is_selectable(monkeypatch: pytest.MonkeyPatch):
+    seen = capture(monkeypatch, '{"level": "promotional", "rationale": "r", "partisan_quote": "TrumpRx"}')
+    r = LLMClient("openai", "m", "k", "http://x", prompt_version="v3").classify("Visit TrumpRx")
+    assert (r.label, r.score) == ("neutral", 0.5)
+    assert "branded with the sitting President's name" in seen[0].prompt
+
+
 def test_check_never_thinks(monkeypatch: pytest.MonkeyPatch):
     c = LLMClient("openai", "m", "k", "http://x", thinking=True)
     seen = capture(monkeypatch, '{"kind": "content", "reason": "r"}')
