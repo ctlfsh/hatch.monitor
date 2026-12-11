@@ -14,6 +14,17 @@ from dotenv import load_dotenv
 CISA_URL = "https://raw.githubusercontent.com/cisagov/dotgov-data/main/current-federal.csv"
 MIN_ROW_COUNT = 1000
 STALE_DAYS = 7
+# Category for a domain the first time it is inserted; migration 007 sets the same for existing rows.
+# Only 'agency' sites count toward partisan totals. Change one later with
+# UPDATE domains SET site_category = '...' WHERE domain = '...'; sync never overwrites it.
+INITIAL_CATEGORIES = {
+    "obamawhitehouse.gov": "archive",
+    "trumpwhitehouse.gov": "archive",
+    "bidenwhitehouse.gov": "archive",
+    "voa.gov": "news",
+    "doc.gov": "alias",
+    "internet4all.gov": "alias",
+}
 
 
 def load_env():
@@ -83,8 +94,9 @@ def sync(rows, db_url, dry_run, run_start):
                     security_contact = r.get("Security contact email", "").strip() or None
 
                     cur.execute("""
-                        INSERT INTO domains (domain, organization, city, state, domain_type, security_contact, first_seen_at, last_seen_at)
-                        VALUES (%s, %s, %s, %s, %s, %s, now(), now())
+                        INSERT INTO domains (domain, organization, city, state, domain_type, security_contact,
+                                             site_category, first_seen_at, last_seen_at)
+                        VALUES (%s, %s, %s, %s, %s, %s, %s, now(), now())
                         ON CONFLICT (domain) DO UPDATE SET
                             organization     = EXCLUDED.organization,
                             city             = EXCLUDED.city,
@@ -92,7 +104,8 @@ def sync(rows, db_url, dry_run, run_start):
                             domain_type      = EXCLUDED.domain_type,
                             security_contact = EXCLUDED.security_contact,
                             last_seen_at     = now()
-                    """, (domain, organization, city, state, domain_type, security_contact))
+                    """, (domain, organization, city, state, domain_type, security_contact,
+                          INITIAL_CATEGORIES.get(domain, "agency")))
                     domains_upserted += 1
 
                     # Never touches `active`, so manual deactivations survive the daily sync.

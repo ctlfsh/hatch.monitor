@@ -11,6 +11,7 @@ from dotenv import load_dotenv
 QUERY = """
 SELECT
     u.url, u.domain, u.organization, u.domain_type,
+    COALESCE(d.site_category, 'agency') AS site_category,
     o.observed_at  AS scraped_at,
     o.cycle_started_at,
     sr.status_code, sr.title, sr.text, sr.word_count,
@@ -24,6 +25,7 @@ SELECT
 FROM scrape_observations o
 JOIN scrape_results sr               ON sr.id = o.scrape_result_id
 JOIN urls u                          ON u.id = o.url_id
+LEFT JOIN domains d                  ON d.domain = u.domain
 JOIN v_complete_classifications c    ON c.scrape_result_id = sr.id AND c.model = %(model)s
 WHERE o.observed_at >= %(from_dt)s::date
   AND o.observed_at <  %(to_dt)s::date + 1
