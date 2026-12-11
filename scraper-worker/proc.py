@@ -74,6 +74,34 @@ def is_browser_error_url(url: str) -> bool:
     return url.startswith(BROWSER_ERROR_URL_PREFIXES)
 
 
+# Fast failures where the www. name often works: no DNS for the bare domain, a certificate issued
+# only for www., or nothing listening on the bare name. Timeouts are left out: a retry costs a minute.
+WWW_RETRY_ERRORS = ("ERR_NAME_NOT_RESOLVED", "ERR_CERT_COMMON_NAME_INVALID", "ERR_SSL_UNRECOGNIZED_NAME_ALERT",
+                    "ERR_CONNECTION_REFUSED", "NS_ERROR_UNKNOWN_HOST", "SSL_ERROR_BAD_CERT_DOMAIN")
+NO_DNS_ERRORS = ("ERR_NAME_NOT_RESOLVED", "NS_ERROR_UNKNOWN_HOST")
+NO_WEBSITE_PREFIX = "no website: "
+
+
+def www_url(url: str) -> str | None:
+    """https://example.gov/path -> https://www.example.gov/path; None if already www. or not http(s)."""
+    scheme, sep, rest = url.partition("://")
+    if not sep or scheme not in ("http", "https") or not rest or rest.startswith("www."):
+        return None
+    return f"{scheme}://www.{rest}"
+
+
+def should_try_www(error: str | None) -> bool:
+    return error is not None and any(code in error for code in WWW_RETRY_ERRORS)
+
+
+def no_website_error(bare_error: str | None, www_error: str | None, host: str) -> str | None:
+    """Neither the domain nor www. resolves: the domain is registered but has no website."""
+    if bare_error and www_error and any(c in bare_error for c in NO_DNS_ERRORS) \
+            and any(c in www_error for c in NO_DNS_ERRORS):
+        return f"{NO_WEBSITE_PREFIX}neither {host} nor www.{host} resolves"
+    return None
+
+
 def classify_outcome(fetch_error: str | None, status_code: int | None,
                      word_count: int, load_timed_out: bool) -> tuple[str | None, str | None]:
     """Return (error, warning). error is not None → stored as an error row and retried."""

@@ -543,6 +543,7 @@
     .stat-sub-failed { color: #c0392b; }
     .stat-sub-blocked { color: #b7791f; }
     .stat-sub-notcontent { color: #718096; }
+    .stat-sub-nowebsite { color: #718096; }
 
     footer {
       text-align: center;
@@ -590,6 +591,7 @@
           <span class="stat-sub-notcontent" id="stat-thisrun-notcontent"></span>
           <span class="stat-sub-failed" id="stat-thisrun-failed"></span>
           <span class="stat-sub-blocked" id="stat-thisrun-blocked"></span>
+          <span class="stat-sub-nowebsite" id="stat-thisrun-nowebsite"></span>
         </div>
       </div>
       <div class="status-stat">
@@ -600,6 +602,7 @@
           <span class="stat-sub-notcontent" id="stat-alltime-notcontent"></span>
           <span class="stat-sub-failed" id="stat-alltime-failed"></span>
           <span class="stat-sub-blocked" id="stat-alltime-blocked"></span>
+          <span class="stat-sub-nowebsite" id="stat-alltime-nowebsite"></span>
         </div>
       </div>
       <div class="status-stat">
@@ -974,6 +977,8 @@
         tr.failed > 0 ? `● failed ${tr.failed.toLocaleString()}` : '';
       document.getElementById('stat-thisrun-blocked').textContent =
         tr.blocked > 0 ? `  of which blocked by site ${tr.blocked.toLocaleString()}` : '';
+      document.getElementById('stat-thisrun-nowebsite').textContent =
+        tr.no_website > 0 ? `  of which no website ${tr.no_website.toLocaleString()}` : '';
 
       const at = d.all_time || {total: 0, good: 0, failed: 0};
       document.getElementById('stat-scraped-alltime').textContent =
@@ -986,6 +991,8 @@
         at.failed > 0 ? `● failed ${at.failed.toLocaleString()}` : '';
       document.getElementById('stat-alltime-blocked').textContent =
         at.blocked > 0 ? `  of which blocked by site ${at.blocked.toLocaleString()}` : '';
+      document.getElementById('stat-alltime-nowebsite').textContent =
+        at.no_website > 0 ? `  of which no website ${at.no_website.toLocaleString()}` : '';
 
       document.getElementById('stat-classified').textContent =
         d.sentiment_runs.total.toLocaleString();
