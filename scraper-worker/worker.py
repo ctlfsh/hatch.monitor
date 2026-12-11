@@ -14,7 +14,8 @@ from bs4 import BeautifulSoup
 from playwright.sync_api import sync_playwright, TimeoutError as PlaywrightTimeoutError
 from playwright.sync_api import Browser
 
-from proc import BLOCKED_STATUSES, classify_outcome, is_browser_error_url, run_in_subprocess
+from proc import (BLOCKED_STATUSES, classify_outcome, is_browser_error_url, no_website_error, run_in_subprocess,
+                  should_try_www, www_url)
 
 # ---------------------------------------------------------------------------
 # Module-level config — read with .get() so missing vars don't crash on import.
@@ -370,6 +371,16 @@ def main():
             if retry.error is None:
                 attempt = retry
                 attempt.warning = "; ".join(w for w in (attempt.warning, "fetched with firefox after chromium was blocked") if w)
+        alt = www_url(url)
+        if alt is not None and should_try_www(attempt.error):
+            log.info("job_id=%d url=%s failed (%s); retrying at %s", job_id, url, attempt.error, alt)
+            retry = fetch_attempt(log, alt, job_id, wait_ms, goto_timeout, headless, fetch_timeout, max_chars, "chromium")
+            if retry.error is None:
+                attempt = retry
+                attempt.warning = "; ".join(w for w in (attempt.warning, f"fetched from {alt}") if w)
+            else:
+                host = url.partition("://")[2].split("/")[0]
+                attempt.error = no_website_error(attempt.error, retry.error, host) or attempt.error
         fetch_elapsed = round(time.time() - fetch_start, 1)
         res, status_code, title, text, word_count = (
             attempt.res, attempt.status_code, attempt.title, attempt.text, attempt.word_count)
