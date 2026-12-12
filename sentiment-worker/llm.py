@@ -223,7 +223,15 @@ Text:
 {text}
 JSON:"""
 
-CHECK_PROMPTS = {"c1": CONTENT_PROMPT}
+# c2: the c1 prompt, but a rejected page that mentions a shutdown or funding lapse is kept as content,
+# so a site replaced by a shutdown notice is still classified. A rule, because prompt wording for it
+# lost real pages in evaluation.
+CHECK_PROMPTS = {"c1": CONTENT_PROMPT, "c2": CONTENT_PROMPT}
+SHUTDOWN_RULE_VERSIONS = frozenset({"c2"})
+SHUTDOWN_NOTICE = re.compile(
+    r"lapse (in|of) (federal |government )?(appropriations|funding)|funding lapse"
+    r"|\b(government|schumer|democrat\w*|republican\w*) shutdown|shut(ting)? ?down the (federal )?government",
+    re.IGNORECASE)
 
 CONTENT_KINDS = frozenset({"content", "blocked", "error", "maintenance", "login", "archived", "placeholder", "empty"})
 
@@ -370,6 +378,7 @@ class LLMClient:
         self.backend = backend
         self.prompt = PROMPTS[prompt_version]
         self.check_prompt = CHECK_PROMPTS[check_version]
+        self.shutdown_rule = check_version in SHUTDOWN_RULE_VERSIONS
         self.thinking = thinking
         self.max_tokens = max_tokens or (4096 if thinking else 512)
         self.model = model
@@ -391,7 +400,10 @@ class LLMClient:
     def check(self, text: str) -> ContentCheckResult:
         """Always without thinking: that is the configuration the c1 check was evaluated in."""
         thinking = False if self.thinking is not None else None
-        return self._request(self.check_prompt.format(text=check_sample(text)), 256, _parse_check, thinking)
+        result = self._request(self.check_prompt.format(text=check_sample(text)), 256, _parse_check, thinking)
+        if self.shutdown_rule and result.kind != "content" and SHUTDOWN_NOTICE.search(text):
+            return ContentCheckResult("content", f"kept: shutdown notice (checked as {result.kind}: {result.reason})")
+        return result
 
     def extract(self, chunk: str, level: str, flagged_quote: str | None = None) -> list[Finding]:
         """Typed phrases behind a chunk already classified promotional or partisan, given the phrase the
