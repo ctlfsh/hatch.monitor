@@ -3,6 +3,7 @@ import subprocess
 import sys
 import time
 from datetime import datetime, timedelta, timezone
+from typing import TypedDict
 
 import requests
 
@@ -15,6 +16,7 @@ ALERT_WEBHOOK_URL = os.environ.get("ALERT_WEBHOOK_URL")
 HEALTHCHECK_PING_URL = os.environ.get("HEALTHCHECK_PING_URL")
 ALERT_FAILED_PCT = float(os.environ.get("ALERT_FAILED_PCT", 40))
 ALERT_NEW_FAILURES = int(os.environ.get("ALERT_NEW_FAILURES", 25))
+ALERT_NEW_BLOCKED = int(os.environ.get("ALERT_NEW_BLOCKED", 3))
 ALERT_UNCLASSIFIED = int(os.environ.get("ALERT_UNCLASSIFIED", 200))
 CHECK_EVERY_SECONDS = int(os.environ.get("SCHEDULER_CHECK_SECONDS", 300))
 
@@ -53,7 +55,7 @@ def run_step(name: str, cmd: list[str]) -> bool:
 
 def start_cycle() -> None:
     log("Starting new scrape cycle ...")
-    params = {"started_by": "scheduler"}
+    params = {"started_by": "scheduler", "force": "true"}
     if CYCLE_URL_LIMIT:
         params["limit"] = CYCLE_URL_LIMIT
     resp = requests.post(
@@ -63,28 +65,42 @@ def start_cycle() -> None:
         timeout=30,
     )
     resp.raise_for_status()
-    log(f"Cycle started: {resp.json()['urls_activated']} URL(s) activated.")
+    body = resp.json()
+    log(f"Cycle started: {body['urls_activated']} URL(s) activated, "
+        f"{body.get('urls_paused', 0)} long-blocked URL(s) left for their weekly check.")
 
 
-def previous_cycle_summary() -> dict[str, dict[str, int]] | None:
+class CycleSummary(TypedDict):
+    this_run: dict[str, int]
+    sentiment_runs: dict[str, int]
+    newly_blocked_domains: list[str]
+
+
+def previous_cycle_summary() -> CycleSummary | None:
     try:
         resp = requests.get(f"{COORDINATOR_URL}/status", headers={"X-API-Key": ADMIN_KEY}, timeout=30)
         resp.raise_for_status()
         data = resp.json()
-        return {"this_run": data["this_run"], "sentiment_runs": data["sentiment_runs"]}
+        return {"this_run": data["this_run"], "sentiment_runs": data["sentiment_runs"],
+                "newly_blocked_domains": data.get("newly_blocked_domains", [])}
     except Exception as e:
         log(f"could not read previous cycle summary: {e}")
         return None
 
 
-def summary_message(prev: dict[str, dict[str, int]]) -> str:
+def summary_message(prev: CycleSummary) -> str:
     t, s = prev["this_run"], prev["sentiment_runs"]
     pct_failed = 100 * t["failed"] / max(t["total"], 1)
     newly = t.get("newly_failed", 0)
     msg = (f"sentimentor daily: last cycle {t['good']}/{t['total']} ok, {t['failed']} failed "
            f"({pct_failed:.0f}%; {newly} newly failing, {t.get('no_website', 0)} no website, "
            f"{t.get('blocked', 0)} blocked), unclassified={s['unclassified']}")
-    if pct_failed > ALERT_FAILED_PCT or newly > ALERT_NEW_FAILURES or s["unclassified"] > ALERT_UNCLASSIFIED:
+    blocked = prev["newly_blocked_domains"]
+    if blocked:
+        more = f" and {len(blocked) - 10} more" if len(blocked) > 10 else ""
+        msg += f". Newly blocked: {', '.join(blocked[:10])}{more}"
+    if (pct_failed > ALERT_FAILED_PCT or newly > ALERT_NEW_FAILURES or len(blocked) >= ALERT_NEW_BLOCKED
+            or s["unclassified"] > ALERT_UNCLASSIFIED):
         msg = "⚠ " + msg
     return msg
 

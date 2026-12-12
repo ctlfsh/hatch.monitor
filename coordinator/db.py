@@ -33,28 +33,41 @@ async def close_pool():
         _pool = None
 
 
+# The site answered but refused us: 401/403/429 or an "access denied" page.
+BLOCKED_ERROR = "(error LIKE 'blocked:%' OR error IN ('HTTP 401', 'HTTP 403', 'HTTP 429'))"
+
+# Refused for over a week with no success since: checked weekly, so our own requests don't keep a
+# block alive. 6.5 days, because a cycle reaches each URL at a different hour.
+LONG_BLOCKED = f"""(
+    SELECT COALESCE(
+        MIN(scraped_at) FILTER (WHERE {BLOCKED_ERROR}) < now() - interval '7 days'
+        AND MAX(scraped_at) > now() - interval '6 days 12 hours'
+        AND (array_agg({BLOCKED_ERROR} ORDER BY scraped_at DESC))[1], false)
+      FROM scrape_results
+     WHERE url_id = urls.id AND text_hash IS NULL
+       AND scraped_at > COALESCE((SELECT MAX(observed_at) FROM scrape_observations
+                                   WHERE url_id = urls.id), '-infinity'))"""
+
+
 async def start_cycle(
     pool: asyncpg.Pool,
     limit: int | None = None,
     started_by: str = "manual",
-) -> tuple[int, datetime]:
+) -> tuple[int, int, datetime]:
+    """Returns (URLs activated, long-blocked URLs left out until their weekly check, cycle start)."""
     async with pool.acquire() as conn:
         async with conn.transaction():
-            if limit is None:
-                result = await conn.execute("""
-                    UPDATE urls
-                    SET needs_scraping = true, scrape_attempts = 0
-                    WHERE active = true
-                """)
-            else:
-                result = await conn.execute("""
-                    UPDATE urls
-                    SET needs_scraping = true, scrape_attempts = 0
-                    WHERE active = true
-                      AND id IN (
-                          SELECT id FROM urls WHERE active = true ORDER BY RANDOM() LIMIT $1
-                      )
-                """, limit)
+            paused = [r["id"] for r in await conn.fetch(
+                f"SELECT id FROM urls WHERE active AND {LONG_BLOCKED}")]
+            await conn.execute("UPDATE urls SET needs_scraping = false WHERE id = ANY($1::int[])", paused)
+            result = await conn.execute("""
+                UPDATE urls
+                SET needs_scraping = true, scrape_attempts = 0
+                WHERE id IN (
+                    SELECT id FROM urls WHERE active AND NOT (id = ANY($1::int[]))
+                    ORDER BY RANDOM() LIMIT $2
+                )
+            """, paused, limit)
 
             count = int(result.split()[-1])
 
@@ -66,7 +79,7 @@ async def start_cycle(
                 RETURNING cycle_started_at
             """, started_by)
 
-            return count, row['cycle_started_at']
+            return count, len(paused), row['cycle_started_at']
 
 
 async def get_cycle_state(pool: asyncpg.Pool) -> dict | None:
@@ -161,9 +174,26 @@ async def complete_job(
                     VALUES ($1, $2, $3, $4, NULL, 0, NULL, $5, $6, $7)
                     RETURNING id
                 """, url_id, scraped_at, status_code, title, error, worker_name, cycle_started_at)
-                await conn.execute(
-                    "UPDATE urls SET scrape_attempts = scrape_attempts + 1, updated_at = now() WHERE id = $1",
-                    url_id)
+                # Refused again after being refused last cycle: stop for this cycle instead of retrying.
+                blocked_again = await conn.fetchval(f"""
+                    WITH prev AS (
+                        SELECT MAX(cycle_started_at) AS c FROM (
+                            SELECT cycle_started_at FROM scrape_results WHERE url_id = $1
+                            UNION ALL
+                            SELECT cycle_started_at FROM scrape_observations WHERE url_id = $1
+                        ) a WHERE cycle_started_at < $3
+                    )
+                    SELECT (SELECT {BLOCKED_ERROR} FROM scrape_results WHERE id = $2)
+                       AND EXISTS (SELECT 1 FROM scrape_results, prev
+                                    WHERE url_id = $1 AND cycle_started_at = prev.c AND {BLOCKED_ERROR})
+                       AND NOT EXISTS (SELECT 1 FROM scrape_observations, prev
+                                        WHERE url_id = $1 AND cycle_started_at >= prev.c)
+                """, url_id, scrape_result_id, cycle_started_at)
+                await conn.execute("""
+                    UPDATE urls SET scrape_attempts = scrape_attempts + 1, updated_at = now(),
+                                    needs_scraping = needs_scraping AND NOT $2
+                     WHERE id = $1
+                """, url_id, bool(blocked_again))
             else:
                 # Content row deduped on (url_id, text_hash); scraped_at means "last seen".
                 # Every sighting is recorded in scrape_observations.
@@ -386,7 +416,7 @@ ATTEMPTS_CTE = f"""
           FROM scrape_observations o WHERE o.cycle_started_at IS NOT NULL
         UNION ALL
         SELECT cycle_started_at, url_id, scraped_by, false AS ok,
-               (error LIKE 'blocked:%' OR error IN ('HTTP 401', 'HTTP 403', 'HTTP 429')) AS blocked,
+               {BLOCKED_ERROR} AS blocked,
                error LIKE 'no website:%' AS no_website,
                false AS not_content
           FROM scrape_results WHERE text_hash IS NULL AND cycle_started_at IS NOT NULL
@@ -446,18 +476,22 @@ async def get_status(
             """, cycle_started_at)
             # URLs that failed this run but worked in the run before: the ones worth an alert,
             # unlike the same dead domains failing every day.
-            newly_failed = await conn.fetchval(f"""
+            newly_failed_rows = await conn.fetch(f"""
                 WITH {ATTEMPTS_CTE},
                 prev AS (SELECT MAX(cycle_started_at) AS c FROM attempts WHERE cycle_started_at < $1),
                 resolved AS (
-                    SELECT cycle_started_at, url_id, bool_or(ok) AS ok FROM attempts
+                    SELECT cycle_started_at, url_id, bool_or(ok) AS ok, bool_or(blocked) AS blocked FROM attempts
                     WHERE cycle_started_at = $1 OR cycle_started_at = (SELECT c FROM prev)
                     GROUP BY cycle_started_at, url_id
                 )
-                SELECT COUNT(*) FROM resolved cur
+                SELECT u.domain, cur.blocked FROM resolved cur
                 JOIN resolved p ON p.url_id = cur.url_id AND p.cycle_started_at = (SELECT c FROM prev)
+                JOIN urls u ON u.id = cur.url_id
                 WHERE cur.cycle_started_at = $1 AND NOT cur.ok AND p.ok
+                ORDER BY u.domain
             """, cycle_started_at)
+            newly_failed = len(newly_failed_rows)
+            newly_blocked = [r['domain'] for r in newly_failed_rows if r['blocked']]
             this_run = {
                 'total':  this_run_row['total'],
                 'good':   this_run_row['good'],
@@ -465,11 +499,13 @@ async def get_status(
                 'blocked': this_run_row['blocked'],
                 'no_website': this_run_row['no_website'],
                 'newly_failed': newly_failed,
+                'newly_blocked': len(newly_blocked),
                 'not_content': this_run_row['not_content'],
             }
         else:
             this_run = {'total': 0, 'good': 0, 'failed': 0, 'blocked': 0, 'no_website': 0, 'not_content': 0,
-                        'newly_failed': 0}
+                        'newly_failed': 0, 'newly_blocked': 0}
+            newly_blocked = []
 
         all_time_row = await conn.fetchrow(f"""
             WITH {ATTEMPTS_CTE},
@@ -532,6 +568,7 @@ async def get_status(
             },
             'urls_awaiting': urls_awaiting,
             'this_run': this_run,
+            'newly_blocked_domains': newly_blocked,
             'all_time': all_time,
             'scrape_results': {'total': scrape_total},
             'sentiment_runs': {

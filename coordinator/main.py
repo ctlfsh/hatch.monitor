@@ -19,6 +19,7 @@ import db
 _worker_locations: dict[str, dict[str, object]] = json.loads(os.environ.get("WORKER_LOCATIONS", "{}"))
 _schedule_hour: int = int(os.environ.get("SCHEDULE_HOUR", 13))
 MAX_SCRAPE_ATTEMPTS: int = int(os.environ.get("MAX_SCRAPE_ATTEMPTS", 3))
+MIN_CYCLE_GAP_HOURS: float = float(os.environ.get("MIN_CYCLE_GAP_HOURS") or 6)
 _raw_cycle_limit = os.environ.get("CYCLE_URL_LIMIT")
 _cycle_url_limit: int | None = int(_raw_cycle_limit) if _raw_cycle_limit else None
 SENTIMENT_MODEL: str = os.environ.get("SENTIMENT_MODEL", "google/gemma-4-31b-it")
@@ -454,14 +455,22 @@ async def admin_reload_keys(caller: Caller = Depends(require_role())):
 async def admin_start_cycle(
     limit: int | None = None,
     started_by: str = "manual",
+    force: bool = False,
     caller: Caller = Depends(require_role()),
 ):
+    last = app.state.cycle_started_at
+    if not force and last is not None:
+        hours = (datetime.now(timezone.utc) - last).total_seconds() / 3600
+        if hours < MIN_CYCLE_GAP_HOURS:
+            raise HTTPException(status_code=409, detail=(
+                f"last cycle started {hours:.1f}h ago; cycles under {MIN_CYCLE_GAP_HOURS:g}h apart can get us "
+                "blocked by the sites. Add force=true to start anyway."))
     effective_limit = limit if limit is not None else _cycle_url_limit
-    count, cycle_started_at = await db.start_cycle(
+    count, paused, cycle_started_at = await db.start_cycle(
         app.state.pool, limit=effective_limit, started_by=started_by
     )
     app.state.cycle_started_at = cycle_started_at
     invalidate_status_cache()
-    log.info("worker=%s POST /admin/start-cycle urls_activated=%d limit=%s started_by=%s",
-             caller.name, count, effective_limit, started_by)
-    return {"ok": True, "urls_activated": count}
+    log.info("worker=%s POST /admin/start-cycle urls_activated=%d urls_paused=%d limit=%s started_by=%s",
+             caller.name, count, paused, effective_limit, started_by)
+    return {"ok": True, "urls_activated": count, "urls_paused": paused}
