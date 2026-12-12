@@ -2,37 +2,24 @@ import os
 import subprocess
 import sys
 import time
+from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
 from typing import TypedDict
 
 import requests
+
+from cycle_report import unreported_cycle
+from notify import log, notify
 
 SCHEDULE_HOUR = int(os.environ.get("SCHEDULE_HOUR", "13"))
 SCHEDULE_INTERVAL_HOURS = os.environ.get("SCHEDULE_INTERVAL_HOURS")
 CYCLE_URL_LIMIT = os.environ.get("CYCLE_URL_LIMIT")
 COORDINATOR_URL = os.environ["COORDINATOR_URL"]
 ADMIN_KEY = os.environ["ADMIN_KEY"]
-ALERT_WEBHOOK_URL = os.environ.get("ALERT_WEBHOOK_URL")
 HEALTHCHECK_PING_URL = os.environ.get("HEALTHCHECK_PING_URL")
-ALERT_FAILED_PCT = float(os.environ.get("ALERT_FAILED_PCT", 40))
-ALERT_NEW_FAILURES = int(os.environ.get("ALERT_NEW_FAILURES", 25))
-ALERT_NEW_BLOCKED = int(os.environ.get("ALERT_NEW_BLOCKED", 3))
-ALERT_UNCLASSIFIED = int(os.environ.get("ALERT_UNCLASSIFIED", 200))
+LLM_BASE_URL = os.environ.get("LLM_BASE_URL", "")
+STALL_MINUTES = int(os.environ.get("STALL_MINUTES", 45))
 CHECK_EVERY_SECONDS = int(os.environ.get("SCHEDULER_CHECK_SECONDS", 300))
-
-
-def log(msg: str) -> None:
-    print(f"{datetime.now(timezone.utc).isoformat()} {msg}", flush=True)
-
-
-def notify(msg: str) -> None:
-    """Log, and POST plain text to ALERT_WEBHOOK_URL (ntfy-compatible) when set. Counts only."""
-    log(f"NOTIFY: {msg}")
-    if ALERT_WEBHOOK_URL:
-        try:
-            requests.post(ALERT_WEBHOOK_URL, data=msg.encode(), timeout=10)
-        except Exception as e:
-            log(f"notify failed: {e}")
 
 
 def run_step(name: str, cmd: list[str]) -> bool:
@@ -40,14 +27,15 @@ def run_step(name: str, cmd: list[str]) -> bool:
     try:
         result = subprocess.run(cmd, capture_output=True, text=True)
     except Exception as e:
-        notify(f"sentimentor: {name} could not start: {e}")
+        notify(f"Step failed: {name}", f"Could not start: {e}", "high", repeat=False)
         return False
     for line in result.stdout.splitlines():
         log(f"  [{name}] {line}")
     for line in result.stderr.splitlines():
         log(f"  [{name}] STDERR: {line}")
     if result.returncode != 0:
-        notify(f"sentimentor: {name} failed (exit {result.returncode})")
+        notify(f"Step failed: {name}", f"Exit code {result.returncode}. Details are in the scheduler log.", "high",
+               repeat=False)
         return False
     log(f"{name} complete.")
     return True
@@ -70,57 +58,26 @@ def start_cycle() -> None:
         f"{body.get('urls_paused', 0)} long-blocked URL(s) left for their weekly check.")
 
 
-class CycleSummary(TypedDict):
-    this_run: dict[str, int]
-    sentiment_runs: dict[str, int]
-    newly_blocked_domains: list[str]
-
-
-def previous_cycle_summary() -> CycleSummary | None:
-    try:
-        resp = requests.get(f"{COORDINATOR_URL}/status", headers={"X-API-Key": ADMIN_KEY}, timeout=30)
-        resp.raise_for_status()
-        data = resp.json()
-        return {"this_run": data["this_run"], "sentiment_runs": data["sentiment_runs"],
-                "newly_blocked_domains": data.get("newly_blocked_domains", [])}
-    except Exception as e:
-        log(f"could not read previous cycle summary: {e}")
-        return None
-
-
-def summary_message(prev: CycleSummary) -> str:
-    t, s = prev["this_run"], prev["sentiment_runs"]
-    pct_failed = 100 * t["failed"] / max(t["total"], 1)
-    newly = t.get("newly_failed", 0)
-    msg = (f"sentimentor daily: last cycle {t['good']}/{t['total']} ok, {t['failed']} failed "
-           f"({pct_failed:.0f}%; {newly} newly failing, {t.get('no_website', 0)} no website, "
-           f"{t.get('blocked', 0)} blocked), unclassified={s['unclassified']}")
-    blocked = prev["newly_blocked_domains"]
-    if blocked:
-        more = f" and {len(blocked) - 10} more" if len(blocked) > 10 else ""
-        msg += f". Newly blocked: {', '.join(blocked[:10])}{more}"
-    if (pct_failed > ALERT_FAILED_PCT or newly > ALERT_NEW_FAILURES or len(blocked) >= ALERT_NEW_BLOCKED
-            or s["unclassified"] > ALERT_UNCLASSIFIED):
-        msg = "⚠ " + msg
-    return msg
+def report_cycle(*flags: str) -> bool:
+    return run_step("cycle_report", [sys.executable, "tools/cycle_report.py", *flags])
 
 
 def daily_run() -> None:
     ok = run_step("refresh_views", [sys.executable, "tools/refresh_views.py"])
-    prev = previous_cycle_summary()
+    if unreported_cycle() is not None:
+        report_cycle("--unfinished")
     ok = run_step("sync_urls", [sys.executable, "tools/sync_urls.py"]) and ok
     try:
         start_cycle()
     except Exception as e:
         ok = False
-        notify(f"sentimentor: start_cycle failed: {e}")
-    if prev:
-        notify(summary_message(prev))
+        notify("Scrape cycle did not start", f"{type(e).__name__}: {e}. Retrying every "
+               f"{CHECK_EVERY_SECONDS // 60} minutes.", "high", repeat=False)
     if ok and HEALTHCHECK_PING_URL:
         try:
             requests.get(HEALTHCHECK_PING_URL, timeout=10)
         except Exception as e:
-            log(f"healthcheck ping failed: {e}")
+            log(f"healthcheck ping failed: {type(e).__name__}")
     log("=== Daily run complete ===")
 
 
@@ -129,11 +86,79 @@ def most_recent_target(now: datetime) -> datetime:
     return t if now >= t else t - timedelta(days=1)
 
 
-def last_cycle_started() -> datetime | None:
+class PublicStatus(TypedDict):
+    jobs: dict[str, int]
+    urls_awaiting: int
+    sentiment_runs: dict[str, int]
+    last_scrape_at: str | None
+    cycle_started_at: str | None
+
+
+def public_status() -> PublicStatus:
     resp = requests.get(f"{COORDINATOR_URL}/public/status", timeout=15)
     resp.raise_for_status()
-    value = resp.json().get("cycle_started_at")
-    return datetime.fromisoformat(value) if value else None
+    return resp.json()
+
+
+def model_server_note() -> str:
+    if not LLM_BASE_URL:
+        return ""
+    try:
+        requests.get(f"{LLM_BASE_URL.rstrip('/')}/models", timeout=10)
+    except requests.RequestException:
+        return " The model server is not answering."
+    return " The model server answers, so check the sentiment worker."
+
+
+class Watch:
+    """Notifies once when a problem has lasted `checks` checks in a row, and once when it clears.
+    Counting checks, not clock time, so a sleeping Mac doesn't look like a stall when it wakes."""
+
+    def __init__(self, title: str, checks: int) -> None:
+        self.title, self.checks, self.bad = title, checks, 0
+
+    def update(self, bad: bool, body: Callable[[], str]) -> None:
+        if bad:
+            self.bad += 1
+            if self.bad == self.checks:
+                notify(self.title, body(), "high")
+        else:
+            if self.bad >= self.checks:
+                notify(f"Resolved: {self.title}", "Working again.")
+            self.bad = 0
+
+
+class CycleMonitor:
+    def __init__(self) -> None:
+        stalled = max(1, STALL_MINUTES * 60 // CHECK_EVERY_SECONDS)
+        self.scraping = Watch("Scraping has stalled", stalled)
+        self.sentiment = Watch("Sentiment analysis has stalled", stalled)
+        self.last_scrape: str | None = None
+        self.last_sentiment_total = -1
+        self.idle_checks = 0
+        self.report_failures: dict[datetime, int] = {}
+
+    def check(self, s: PublicStatus) -> None:
+        awaiting, unclassified = s["urls_awaiting"], s["sentiment_runs"]["unclassified"]
+        total = s["sentiment_runs"]["total"]
+        self.scraping.update(
+            awaiting > 0 and s["last_scrape_at"] == self.last_scrape,
+            lambda: f"{awaiting} URLs are waiting, but nothing was scraped for {STALL_MINUTES} minutes.")
+        self.sentiment.update(
+            unclassified > 0 and total == self.last_sentiment_total,
+            lambda: f"{unclassified} pages are waiting, but none were classified for {STALL_MINUTES} minutes."
+                    + model_server_note())
+        self.last_scrape, self.last_sentiment_total = s["last_scrape_at"], total
+
+        done = awaiting == 0 and unclassified == 0 and s["jobs"]["in_progress"] == 0
+        self.idle_checks = self.idle_checks + 1 if done else 0
+        cycle = unreported_cycle()
+        if cycle is None:
+            return
+        if self.idle_checks >= 2 and self.report_failures.get(cycle, 0) < 3:
+            log("Cycle finished; reporting")
+            if not (run_step("refresh_views", [sys.executable, "tools/refresh_views.py"]) and report_cycle()):
+                self.report_failures[cycle] = self.report_failures.get(cycle, 0) + 1
 
 
 def main() -> None:
@@ -147,19 +172,31 @@ def main() -> None:
 
     log(f"Scheduler started. Daily at {SCHEDULE_HOUR:02d}:00 UTC; checking every {CHECK_EVERY_SECONDS}s "
         "and catching up if the last scheduled run was missed.")
+    coordinator = Watch("Coordinator is down", 3)
+    monitor = CycleMonitor()
     while True:
         now = datetime.now(timezone.utc)
         target = most_recent_target(now)
         try:
-            last = last_cycle_started()
+            status = public_status()
         except Exception as e:
             log(f"coordinator unreachable ({e}); retrying in {CHECK_EVERY_SECONDS}s")
+            coordinator.update(True, lambda: "The scheduler can't reach it, so nothing can be scraped or classified.")
             time.sleep(CHECK_EVERY_SECONDS)
             continue
-        if last is None or last < target:
-            late = (now - target).total_seconds() / 60
-            log(f"=== Daily run starting (scheduled {target.isoformat()}, {late:.0f} min late) ===")
-            daily_run()
+        coordinator.update(False, str)
+        started = status["cycle_started_at"]
+        last = datetime.fromisoformat(started) if started else None
+        try:
+            if last is None or last < target:
+                late = (now - target).total_seconds() / 60
+                log(f"=== Daily run starting (scheduled {target.isoformat()}, {late:.0f} min late) ===")
+                daily_run()
+            else:
+                monitor.check(status)
+        except Exception as e:
+            log(f"scheduler check failed: {type(e).__name__}: {e}")
+            notify("Scheduler check failed", f"{type(e).__name__}. Details are in the scheduler log.", "high", repeat=False)
         time.sleep(CHECK_EVERY_SECONDS)
 
 
