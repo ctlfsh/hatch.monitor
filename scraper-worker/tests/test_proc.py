@@ -1,4 +1,4 @@
-from proc import classify_outcome, is_browser_error_url, no_website_error, run_in_subprocess, should_try_www, www_url
+from proc import classify_outcome, clean_final_url, is_browser_error_url, no_website_error, run_in_subprocess, should_try_www, www_url
 from tests.helpers import exit_silently, put_payload, sleep_forever
 
 
@@ -60,3 +60,9 @@ def test_no_website_error():
     assert no_website_error(dns, www_dns, "pci.gov") == "no website: neither pci.gov nor www.pci.gov resolves"
     assert no_website_error(dns, "fetch timed out after 60s", "pci.gov") is None
     assert no_website_error("Page.goto: net::ERR_CERT_COMMON_NAME_INVALID", www_dns, "pci.gov") is None
+
+
+def test_clean_final_url():
+    assert clean_final_url("https://home.treasury.gov/") == "https://home.treasury.gov/"
+    assert clean_final_url("about:blank") is None
+    assert len(clean_final_url("https://x.gov/?t=" + "a" * 5000) or "") == 2000

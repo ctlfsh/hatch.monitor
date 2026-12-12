@@ -88,6 +88,14 @@ def www_url(url: str) -> str | None:
     return f"{scheme}://www.{rest}"
 
 
+MAX_FINAL_URL_CHARS = 2000
+
+
+def clean_final_url(url: str) -> str | None:
+    """The address the browser ended on after redirects; None for about:blank and the like."""
+    return url[:MAX_FINAL_URL_CHARS] if url.startswith(("http://", "https://")) else None
+
+
 def should_try_www(error: str | None, status_code: int | None) -> bool:
     """The bare domain gave no HTTP answer (DNS, certificate, connection or timeout failure)."""
     return error is not None and status_code is None

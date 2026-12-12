@@ -466,7 +466,7 @@ The scheduler starts one cycle a day at `SCHEDULE_HOUR` UTC (and catches up afte
 ```bash
 curl -X POST -H "X-API-Key: <admin-key>" "http://localhost:8000/admin/start-cycle?started_by=manual"
 ```
-Add `&limit=N` to activate only N URLs. Watch progress with `curl -s localhost:8000/public/status`: `urls_awaiting` counts down to 0 as the cycle finishes. Each URL gets up to `MAX_SCRAPE_ATTEMPTS` tries per cycle; jobs stuck longer than `JOB_TIMEOUT_SECONDS` are reclaimed automatically.
+Add `&limit=N` to activate only N URLs. Within `MIN_CYCLE_GAP_HOURS` (default 6) of the last cycle it answers 409 unless you add `&force=true`: cycles close together can get our address blocked. Watch progress with `curl -s localhost:8000/public/status`: `urls_awaiting` counts down to 0 as the cycle finishes. Each URL gets up to `MAX_SCRAPE_ATTEMPTS` tries per cycle; a site that also refused us (403 etc.) last time gets one, and one blocked for over a week is only tried weekly; jobs stuck longer than `JOB_TIMEOUT_SECONDS` are reclaimed automatically.
 
 ### Sentiment failures
 Each scrape is classified all-or-nothing: either every chunk is stored or nothing is. Provider outages (auth, 5xx, network) are retried with backoff and never blamed on a scrape. A scrape whose text can't be classified (HTTP 400, unparseable replies) is recorded in `sentiment_failures`, retried up to `MAX_SENTIMENT_ATTEMPTS` times, then retried again 24 h after its last attempt. `sentiment_failing` in `/public/status` counts the ones waiting out that cooldown. To see why:

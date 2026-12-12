@@ -14,8 +14,8 @@ from bs4 import BeautifulSoup
 from playwright.sync_api import sync_playwright, TimeoutError as PlaywrightTimeoutError
 from playwright.sync_api import Browser
 
-from proc import (BLOCKED_STATUSES, classify_outcome, is_browser_error_url, no_website_error, run_in_subprocess,
-                  should_try_www, www_url)
+from proc import (BLOCKED_STATUSES, classify_outcome, clean_final_url, is_browser_error_url, no_website_error,
+                  run_in_subprocess, should_try_www, www_url)
 
 # ---------------------------------------------------------------------------
 # Module-level config — read with .get() so missing vars don't crash on import.
@@ -70,8 +70,8 @@ def _user_agent(browser: Browser) -> str:
 
 
 def fetch(url: str, wait_ms: int = 3000, goto_timeout: int = 30000, headless: bool = True,
-          logs: list[str] | None = None, engine: str = "chromium") -> tuple[int | None, str, bool]:
-    """Returns (status_or_None, html, load_timed_out). Raises NavigationError if the page never loaded.
+          logs: list[str] | None = None, engine: str = "chromium") -> tuple[int | None, str, bool, str]:
+    """Returns (status_or_None, html, load_timed_out, final_url). Raises NavigationError if the page never loaded.
 
     engine "chromium" runs Chromium's new headless mode (the old one is refused by Akamai-fronted
     sites); "firefox" is the fallback for pages that still answer 401/403/429."""
@@ -139,7 +139,7 @@ def fetch(url: str, wait_ms: int = 3000, goto_timeout: int = 30000, headless: bo
 
             html = page.content()
             log(f"PAGE CONTENT url={url} chars={len(html)} response_set={response is not None}")
-            return (response.status if response else None), html, load_timed_out
+            return (response.status if response else None), html, load_timed_out, page.url
         finally:
             browser.close()
 
@@ -161,8 +161,8 @@ def _fetch_worker(url, wait_ms, goto_timeout, headless, max_chars, engine, tmpdi
     os.environ["TMPDIR"] = tmpdir
     logs: list[str] = []
     try:
-        status, html, load_timed_out = fetch(url, wait_ms=wait_ms, goto_timeout=goto_timeout,
-                                             headless=headless, logs=logs, engine=engine)
+        status, html, load_timed_out, final_url = fetch(url, wait_ms=wait_ms, goto_timeout=goto_timeout,
+                                                        headless=headless, logs=logs, engine=engine)
         title, text = extract_text(html)
         result_queue.put({
             "status": "ok",
@@ -172,6 +172,7 @@ def _fetch_worker(url, wait_ms, goto_timeout, headless, max_chars, engine, tmpdi
             "truncated": len(text) > max_chars,
             "html_chars": len(html),
             "load_timed_out": load_timed_out,
+            "final_url": final_url,
             "logs": logs,
         })
     except Exception as e:
@@ -216,6 +217,8 @@ class FetchAttempt:
         raw_text = res.get("text")
         self.text = raw_text if isinstance(raw_text, str) else ""
         self.word_count = len(self.text.split())
+        raw_final = res.get("final_url")
+        self.final_url = clean_final_url(raw_final) if isinstance(raw_final, str) else None
         self.error = error
         self.warning = warning
 
@@ -421,6 +424,7 @@ def main():
             "scraped_at": datetime.now(timezone.utc).isoformat(),
             "error": error,
             "warning": warning,
+            "final_url": attempt.final_url if error is None else None,
         }
 
         try:
