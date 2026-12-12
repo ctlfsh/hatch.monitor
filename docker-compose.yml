@@ -168,7 +168,6 @@ services:
       coordinator:
         condition: service_started
     environment:
-      # DATABASE_URL is used by the sync_urls.py / refresh_views.py subprocesses, not scheduler.py itself
       DATABASE_URL: postgresql://sentimentor:${POSTGRES_PASSWORD}@postgres:5432/sentimentor
       COORDINATOR_URL: http://coordinator:8000
       ADMIN_KEY: ${ADMIN_KEY}
@@ -177,6 +176,9 @@ services:
       CYCLE_URL_LIMIT: ${CYCLE_URL_LIMIT:-}
       ALERT_WEBHOOK_URL: ${ALERT_WEBHOOK_URL:-}
       HEALTHCHECK_PING_URL: ${HEALTHCHECK_PING_URL:-}
+      STALL_MINUTES: ${STALL_MINUTES:-45}
+      # only to tell whether the model server answers when sentiment stalls
+      LLM_BASE_URL: ${LLM_BASE_URL:-}
       ALERT_FAILED_PCT: ${ALERT_FAILED_PCT:-40}
       ALERT_NEW_FAILURES: ${ALERT_NEW_FAILURES:-25}
       ALERT_NEW_BLOCKED: ${ALERT_NEW_BLOCKED:-3}
