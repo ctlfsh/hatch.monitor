@@ -46,11 +46,12 @@ def test_www_url():
 
 
 def test_should_try_www():
-    assert should_try_www("NavigationError: Page.goto: net::ERR_NAME_NOT_RESOLVED at https://pci.gov/")
-    assert should_try_www("Page.goto: net::ERR_CERT_COMMON_NAME_INVALID at https://wapa.gov/")
-    assert not should_try_www("fetch timed out after 60s")
-    assert not should_try_www("blocked: HTTP 403")
-    assert not should_try_www(None)
+    assert should_try_www("NavigationError: Page.goto: net::ERR_NAME_NOT_RESOLVED at https://pci.gov/", None)
+    assert should_try_www("Page.goto: net::ERR_CERT_COMMON_NAME_INVALID at https://wapa.gov/", None)
+    assert should_try_www("fetch timed out after 60s", None)
+    assert not should_try_www("HTTP 403", 403)
+    assert not should_try_www("HTTP 404", 404)
+    assert not should_try_www(None, None)
 
 
 def test_no_website_error():

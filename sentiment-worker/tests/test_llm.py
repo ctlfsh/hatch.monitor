@@ -196,6 +196,24 @@ def test_check_parses_kind(monkeypatch: pytest.MonkeyPatch):
     assert "Sign in to continue" in seen[0].prompt and seen[0].payload["max_tokens"] == 256
 
 
+@pytest.mark.parametrize("text", [
+    "Due to the lapse in appropriations, this website is unavailable.",
+    "The Radical Left Democrats shut down the government.",
+    "Updates will resume after the Schumer Shutdown ends.",
+])
+def test_c2_keeps_shutdown_notices(monkeypatch: pytest.MonkeyPatch, text: str):
+    c = LLMClient("openai", "m", "k", "http://x", check_version="c2")
+    capture(monkeypatch, '{"kind": "maintenance", "reason": "whole page is a notice"}')
+    r = c.check(text)
+    assert r.kind == "content" and "maintenance" in r.reason
+
+
+def test_c2_rejects_other_notices_and_c1_has_no_rule(monkeypatch: pytest.MonkeyPatch):
+    capture(monkeypatch, '{"kind": "maintenance", "reason": "notice"}')
+    assert LLMClient("openai", "m", "k", "http://x", check_version="c2").check("Down for maintenance.").kind == "maintenance"
+    assert LLMClient("openai", "m", "k", "http://x").check("Lapse in appropriations notice.").kind == "maintenance"
+
+
 def test_check_invalid_kind_is_content_error(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(llm.time, "sleep", lambda _s: None)
     c = LLMClient("openai", "m", "k", "http://x")
