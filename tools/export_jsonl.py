@@ -14,6 +14,7 @@ SELECT
     COALESCE(d.site_category, 'agency') AS site_category,
     o.observed_at  AS scraped_at,
     o.cycle_started_at,
+    o.final_url,
     sr.status_code, sr.title, sr.text, sr.word_count,
     c.model, c.prompt_version, c.chunk_count,
     CASE WHEN c.is_partisan THEN 'partisan' ELSE 'neutral' END AS label,

@@ -139,6 +139,7 @@ async def complete_job(
     cycle_started_at: datetime | None = None,
     warning: str | None = None,
     owner: str | None = None,
+    final_url: str | None = None,
 ) -> int:
     async with pool.acquire() as conn:
         async with conn.transaction():
@@ -178,9 +179,11 @@ async def complete_job(
                     worker_name, cycle_started_at)
                 await conn.execute("""
                     INSERT INTO scrape_observations
-                        (url_id, scrape_result_id, observed_at, cycle_started_at, scraped_by, status_code, warning)
-                    VALUES ($1, $2, $3, $4, $5, $6, $7)
-                """, url_id, scrape_result_id, scraped_at, cycle_started_at, worker_name, status_code, warning)
+                        (url_id, scrape_result_id, observed_at, cycle_started_at, scraped_by, status_code, warning,
+                         final_url)
+                    VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+                """, url_id, scrape_result_id, scraped_at, cycle_started_at, worker_name, status_code, warning,
+                    final_url)
                 await conn.execute(
                     "UPDATE urls SET needs_scraping = false, updated_at = now() WHERE id = $1", url_id)
 

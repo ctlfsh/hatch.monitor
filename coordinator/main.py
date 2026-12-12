@@ -213,6 +213,7 @@ class ScrapeResult(BaseModel):
     scraped_at: datetime
     error: str | None = None
     warning: str | None = None
+    final_url: str | None = Field(default=None, max_length=2000)
 
 
 class Finding(BaseModel):
@@ -351,6 +352,7 @@ async def post_result(
             cycle_started_at=app.state.cycle_started_at,
             warning=payload.warning,
             owner=None if caller.role == "admin" else caller.name,
+            final_url=payload.final_url,
         )
     except db.JobOwnershipError as e:
         raise HTTPException(status_code=403, detail=str(e))
