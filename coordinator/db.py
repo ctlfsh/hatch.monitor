@@ -252,13 +252,16 @@ async def get_unchecked_scrapes(
     check_version: str,
     batch_size: int = 20,
 ) -> list[dict]:
+    """Scrapes with no check of this version, except those an earlier version already judged real
+    content: new check versions only ever widen what counts as content."""
     async with pool.acquire() as conn:
-        rows = await conn.fetch("""
+        rows = await conn.fetch(f"""
             SELECT sr.id AS scrape_result_id, u.url, sr.title, sr.text, sr.scraped_at
             FROM scrape_results sr
             JOIN urls u ON u.id = sr.url_id
             WHERE sr.text_hash IS NOT NULL
               AND sr.status_code = 200
+              AND COALESCE({latest_check_kind("sr.id")}, '') <> 'content'
               AND NOT EXISTS (SELECT 1 FROM content_checks cc
                               WHERE cc.scrape_result_id = sr.id AND cc.model = $1 AND cc.check_version = $2)
             ORDER BY sr.scraped_at DESC
