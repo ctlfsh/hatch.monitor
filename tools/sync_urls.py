@@ -18,7 +18,7 @@ STALE_DAYS = 7
 DEREGISTER_AFTER_DAYS = int(os.environ.get("DEREGISTER_AFTER_DAYS", "3"))
 # More than this share of domains vanishing at once looks like a CISA data problem: deactivate nothing.
 MAX_DEREGISTER_SHARE = 0.02
-# Category for a domain the first time it is inserted; migration 007 sets the same for existing rows.
+# Category for a domain the first time it is inserted; migrations 007 and 011 set the same for existing rows.
 # Only 'agency' sites count toward partisan totals. Change one later with
 # UPDATE domains SET site_category = '...' WHERE domain = '...'; sync never overwrites it.
 INITIAL_CATEGORIES = {
@@ -26,8 +26,6 @@ INITIAL_CATEGORIES = {
     "trumpwhitehouse.gov": "archive",
     "bidenwhitehouse.gov": "archive",
     "voa.gov": "news",
-    "doc.gov": "alias",
-    "internet4all.gov": "alias",
 }
 
 
