@@ -258,6 +258,37 @@ def fetch_attempt(log: WorkerAdapter, url: str, job_id: int, wait_ms: int, goto_
 # Coordinator HTTP calls
 # ---------------------------------------------------------------------------
 
+def fetch_with_retries(log: WorkerAdapter, url: str, job_id: int, wait_ms: int, goto_timeout: int,
+                       headless: bool, fetch_timeout: int, max_chars: int) -> FetchAttempt:
+    """Chromium, then firefox if blocked; then the www. host if the bare domain gave no HTTP answer."""
+    def fetch_with_fallback(target: str, timeout: int) -> FetchAttempt:
+        first = fetch_attempt(log, target, job_id, wait_ms, goto_timeout, headless, timeout, max_chars, "chromium")
+        if first.status_code not in BLOCKED_STATUSES:
+            return first
+        log.info("job_id=%d url=%s got HTTP %d; retrying with firefox", job_id, target, first.status_code)
+        retry = fetch_attempt(log, target, job_id, wait_ms, goto_timeout, headless, timeout, max_chars, "firefox")
+        if retry.error is not None:
+            return first
+        retry.warning = "; ".join(w for w in (retry.warning, "fetched with firefox after chromium was blocked") if w)
+        return retry
+
+    attempt = fetch_with_fallback(url, fetch_timeout)
+    alt = www_url(url)
+    if alt is not None and should_try_www(attempt.error, attempt.status_code):
+        log.info("job_id=%d url=%s failed (%s); retrying at %s", job_id, url, attempt.error, alt)
+        bare_timed_out = (attempt.error or "").startswith("fetch timed out")
+        retry = fetch_with_fallback(alt, max(fetch_timeout // 2, 15) if bare_timed_out else fetch_timeout)
+        if retry.error is None:
+            attempt = retry
+            attempt.warning = "; ".join(w for w in (attempt.warning, f"fetched from {alt}") if w)
+        elif retry.status_code is not None:
+            attempt = retry
+        else:
+            host = url.partition("://")[2].split("/")[0]
+            attempt.error = no_website_error(attempt.error, retry.error, host) or attempt.error
+    return attempt
+
+
 def post_heartbeat(worker_id: str, url: str | None, action: str):
     try:
         SESSION.post(
@@ -364,23 +395,7 @@ def main():
         # --- fetch ---
         post_heartbeat(worker_id, url, "scraping")
         fetch_start = time.time()
-        attempt = fetch_attempt(log, url, job_id, wait_ms, goto_timeout, headless, fetch_timeout, max_chars, "chromium")
-        if attempt.status_code in BLOCKED_STATUSES:
-            log.info("job_id=%d url=%s got HTTP %d; retrying with firefox", job_id, url, attempt.status_code)
-            retry = fetch_attempt(log, url, job_id, wait_ms, goto_timeout, headless, fetch_timeout, max_chars, "firefox")
-            if retry.error is None:
-                attempt = retry
-                attempt.warning = "; ".join(w for w in (attempt.warning, "fetched with firefox after chromium was blocked") if w)
-        alt = www_url(url)
-        if alt is not None and should_try_www(attempt.error):
-            log.info("job_id=%d url=%s failed (%s); retrying at %s", job_id, url, attempt.error, alt)
-            retry = fetch_attempt(log, alt, job_id, wait_ms, goto_timeout, headless, fetch_timeout, max_chars, "chromium")
-            if retry.error is None:
-                attempt = retry
-                attempt.warning = "; ".join(w for w in (attempt.warning, f"fetched from {alt}") if w)
-            else:
-                host = url.partition("://")[2].split("/")[0]
-                attempt.error = no_website_error(attempt.error, retry.error, host) or attempt.error
+        attempt = fetch_with_retries(log, url, job_id, wait_ms, goto_timeout, headless, fetch_timeout, max_chars)
         fetch_elapsed = round(time.time() - fetch_start, 1)
         res, status_code, title, text, word_count = (
             attempt.res, attempt.status_code, attempt.title, attempt.text, attempt.word_count)

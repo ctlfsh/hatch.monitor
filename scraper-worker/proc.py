@@ -76,8 +76,6 @@ def is_browser_error_url(url: str) -> bool:
 
 # Fast failures where the www. name often works: no DNS for the bare domain, a certificate issued
 # only for www., or nothing listening on the bare name. Timeouts are left out: a retry costs a minute.
-WWW_RETRY_ERRORS = ("ERR_NAME_NOT_RESOLVED", "ERR_CERT_COMMON_NAME_INVALID", "ERR_SSL_UNRECOGNIZED_NAME_ALERT",
-                    "ERR_CONNECTION_REFUSED", "NS_ERROR_UNKNOWN_HOST", "SSL_ERROR_BAD_CERT_DOMAIN")
 NO_DNS_ERRORS = ("ERR_NAME_NOT_RESOLVED", "NS_ERROR_UNKNOWN_HOST")
 NO_WEBSITE_PREFIX = "no website: "
 
@@ -90,8 +88,9 @@ def www_url(url: str) -> str | None:
     return f"{scheme}://www.{rest}"
 
 
-def should_try_www(error: str | None) -> bool:
-    return error is not None and any(code in error for code in WWW_RETRY_ERRORS)
+def should_try_www(error: str | None, status_code: int | None) -> bool:
+    """The bare domain gave no HTTP answer (DNS, certificate, connection or timeout failure)."""
+    return error is not None and status_code is None
 
 
 def no_website_error(bare_error: str | None, www_error: str | None, host: str) -> str | None:
