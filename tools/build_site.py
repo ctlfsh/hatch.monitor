@@ -11,7 +11,7 @@ import os
 import re
 import sys
 from collections import Counter, defaultdict
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
@@ -21,7 +21,7 @@ from urllib.parse import urlsplit
 import psycopg2
 import psycopg2.extras
 
-from cycle_report import connect
+from cycle_report import connect, contains
 from pages import main_domain, page_groups
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -54,7 +54,8 @@ SELECT d.scrape_date, u.domain, page_key(COALESCE(d.final_url, u.url)) AS addr, 
        COALESCE(dm.site_category, 'agency') AS category,
        ARRAY(SELECT DISTINCT f->>'type' FROM sentiment_runs sn, jsonb_array_elements(sn.findings) f
              WHERE sn.scrape_result_id = c.scrape_result_id AND sn.model = c.model
-               AND sn.prompt_version = c.prompt_version) AS types
+               AND sn.prompt_version = c.prompt_version
+               AND NOT is_voting_reminder(f->>'quote')) AS types
 FROM daily d
 JOIN urls u                       ON u.id = d.url_id
 LEFT JOIN domains dm              ON dm.domain = u.domain
@@ -266,14 +267,16 @@ def pages_seen(snaps: list[Snapshot], hosts: dict[str, str], traffic: Traffic) -
             for key, entry in entries.items()]
 
 
-def label_changes(snaps: list[Snapshot]) -> list[dict[str, object]]:
-    """When a page turned partisan or stopped. A flip that lasted one snapshot is the model
-    wavering on unchanged wording more often than an edit, so it is left out."""
+def label_changes(snaps: list[Snapshot], text_of: Callable[[str], str]) -> list[dict[str, object]]:
+    """When a page turned partisan or stopped. Left out, because the model wavered and the page did not change:
+    flips that lasted one snapshot, and flips where the flagged quote is in both versions."""
     history: defaultdict[str, list[tuple[int, bool]]] = defaultdict(list)
     quotes: dict[tuple[str, int], str] = {}
+    hashes: dict[tuple[str, int], set[str]] = {}
     for i, snap in enumerate(snaps):
         for page in snap.pages:
             history[page.name].append((i, page.partisan))
+            hashes[page.name, i] = {s.text_hash for s in page.sites}
             if page.partisan:
                 quotes[page.name, i] = page.shown.quote
     out: list[tuple[int, str, dict[str, object]]] = []
@@ -281,9 +284,11 @@ def label_changes(snaps: list[Snapshot]) -> list[dict[str, object]]:
         steady = [(i, p) for n, (i, p) in enumerate(seen)
                   if not (0 < n < len(seen) - 1 and seen[n - 1][1] == seen[n + 1][1] != p)]
         for (a, was), (b, now) in zip(steady, steady[1:]):
-            if was != now:
-                out.append((b, name, {"domain": name, "partisan": now, "before": a, "after": b,
-                                      "quote": quotes[name, b if now else a]}))
+            if was == now:
+                continue
+            quote, other = (quotes[name, b], a) if now else (quotes[name, a], b)
+            if not any(contains(text_of(h), quote) for h in hashes[name, other]):
+                out.append((b, name, {"domain": name, "partisan": now, "before": a, "after": b, "quote": quote}))
     return [change for _, _, change in sorted(out, key=lambda c: (-c[0], c[1]))]
 
 
@@ -329,17 +334,19 @@ def same_addresses(snaps: list[Snapshot]) -> dict[str, object] | None:
             "added": len(added), "added_partisan": sum(after[d] for d in added)}
 
 
-def load_archive(model: str, prompt_version: str, categories: dict[str, str]) -> list[Snapshot]:
+def load_archive(model: str, prompt_version: str, categories: dict[str, str]) -> tuple[list[Snapshot], dict[str, str]]:
+    """The snapshots, and for each text the flagged quotes it shares with another version of its page."""
     data = json.loads(ARCHIVE.read_text(encoding="utf-8"))
     if (data["model"], data["prompt_version"]) != (model, prompt_version):
         sys.exit(f"ERROR: the v1 archive is labelled with {data['prompt_version']}, the live data with "
                  f"{prompt_version}. Relabel and repack it (sentiment-worker/relabel_archive.py, tools/pack_archive.py).")
     texts = data["texts"]
-    return [Snapshot(date.fromisoformat(s["date"]), s["label"], False,
-                     [Site(domain, domain, h, texts[h]["partisan"], texts[h].get("quote") or "",
-                           texts[h].get("rationale") or "", texts[h]["types"], categories.get(domain, "agency"), texts[h].get("blame", ""))
-                      for domain, h in s["sites"].items()])
-            for s in data["snapshots"]]
+    snaps = [Snapshot(date.fromisoformat(s["date"]), s["label"], False,
+                      [Site(domain, domain, h, texts[h]["partisan"], texts[h].get("quote") or "",
+                            texts[h].get("rationale") or "", texts[h]["types"], categories.get(domain, "agency"), texts[h].get("blame", ""))
+                       for domain, h in s["sites"].items()])
+             for s in data["snapshots"]]
+    return snaps, {h: "\n".join(t["shared_quotes"]) for h, t in texts.items() if "shared_quotes" in t}
 
 
 def load_daily(rows: Iterable[dict]) -> list[Snapshot]:
@@ -362,7 +369,8 @@ def load_traffic(cur, hosts: set[str]) -> Traffic:
     return Traffic(totals, visits)
 
 
-def build(snaps: list[Snapshot], hosts: dict[str, str], traffic: Traffic) -> SiteData:
+def build(snaps: list[Snapshot], hosts: dict[str, str], traffic: Traffic,
+          text_of: Callable[[str], str] = lambda _: "") -> SiteData:
     for s in snaps:
         s.pages = group_sites([x for x in s.sites if x.category == "agency"], hosts)
     labels = [host_labels(s, hosts) for s in snaps]
@@ -370,7 +378,7 @@ def build(snaps: list[Snapshot], hosts: dict[str, str], traffic: Traffic) -> Sit
         "snapshots": [snapshot_row(s, h, traffic) for s, h in zip(snaps, labels)],
         "periods": estimate_visits(snaps, labels, traffic),
         "pages": pages_seen(snaps, hosts, traffic),
-        "changes": label_changes(snaps),
+        "changes": label_changes(snaps, text_of),
         "events": notable_events(snaps),
         "comparison": same_addresses(snaps),
         "sites_tracked": len({s.domain for snap in snaps for s in snap.sites}),
@@ -392,17 +400,24 @@ def main() -> None:
             cur.execute("SELECT domain, site_category FROM domains WHERE site_category <> 'agency'")
             categories = {r["domain"]: r["site_category"] for r in cur.fetchall()}
             cur.execute(ROWS, dict(version))
-            snaps = load_archive(version["model"], version["prompt_version"], categories) + load_daily(cur.fetchall())
+            daily = load_daily(cur.fetchall())
+            archive, shared_quotes = load_archive(version["model"], version["prompt_version"], categories)
+            snaps = archive + daily
             cur.execute(LANDINGS)
             landed = {r["domain"]: r["final_url"] for r in cur.fetchall()}
             domains = {s.domain for snap in snaps for s in snap.sites}
             hosts = {d: traffic_host(d, landed.get(d)) for d in domains}
             traffic = load_traffic(cur, set(hosts.values()))
+
+            def text_of(text_hash: str) -> str:
+                cur.execute("SELECT text FROM scrape_results WHERE text_hash = %s LIMIT 1", (text_hash,))
+                row = cur.fetchone()
+                return row["text"] if row else shared_quotes.get(text_hash, "")
+
+            data = {"built_at": datetime.now(timezone.utc).isoformat(timespec="seconds"), **version,
+                    **build(snaps, hosts, traffic, text_of)}
     finally:
         conn.close()
-
-    data = {"built_at": datetime.now(timezone.utc).isoformat(timespec="seconds"), **version,
-            **build(snaps, hosts, traffic)}
     tmp = args.out.with_suffix(".tmp")
     tmp.write_text(json.dumps(data, ensure_ascii=False, separators=(",", ":")) + "\n", encoding="utf-8")
     os.replace(tmp, args.out)

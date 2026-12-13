@@ -12,7 +12,10 @@ import hashlib
 import json
 import re
 import sys
+from collections import defaultdict
 from pathlib import Path
+
+from cycle_report import contains
 
 OUT = Path(__file__).parent / "data" / "v1_archive.json"
 MIN_WORDS = 50
@@ -58,6 +61,7 @@ def main() -> None:
 
     sites: dict[str, dict[str, str]] = {name: {} for name in SNAPSHOTS}
     texts: dict[str, dict[str, object]] = {}
+    bodies: defaultdict[str, dict[str, str]] = defaultdict(dict)
     missing: set[str] = set()
     with args.records.open(encoding="utf-8") as f:
         for r in map(json.loads, f):
@@ -71,12 +75,23 @@ def main() -> None:
                 missing.add(text_hash)
             elif label["kind"] == "content":
                 sites[r["source_file"]][domain] = text_hash
+                bodies[domain][text_hash] = text
                 partisan = label["label"] == "partisan"
                 texts[text_hash] = {"partisan": partisan, "types": sorted({f["type"] for f in label["findings"]})}
                 if blame := BLAME.search(text):
                     texts[text_hash]["blame"] = " ".join(blame.group().split())
                 if partisan:
                     texts[text_hash] |= {"quote": label["partisan_quote"], "rationale": label["rationale"]}
+    # build_site.py has no archive texts, so note here which flagged quotes are also on a page's other versions.
+    shared: defaultdict[str, set[str]] = defaultdict(set)
+    for versions_of_page in bodies.values():
+        quotes = {str(texts[h]["quote"]) for h in versions_of_page if texts[h].get("quote")}
+        for h, body in versions_of_page.items():
+            if not texts[h]["partisan"]:
+                shared[h] |= {q for q in quotes if contains(body, q)}
+    for h, found in shared.items():
+        if found:
+            texts[h]["shared_quotes"] = sorted(found)
     if missing:
         print(f"{len(missing)} texts have no label", file=sys.stderr)
         # A handful are pages the model could not answer for.

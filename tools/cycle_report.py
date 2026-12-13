@@ -28,6 +28,8 @@ BIG_SHIFT_PAGES = 5
 SHUTDOWN_PAGES = 3
 MAX_LISTED = 8
 QUOTE_CHARS = 160
+# The model sometimes straightens the quotation marks of what it quotes.
+STRAIGHT_QUOTES = str.maketrans("‘’“”", "''\"\"")
 
 # Narrower than SHUTDOWN_NOTICE in sentiment-worker/llm.py: a bare "government shutdown" also turns up
 # in history exhibits and news, so here it must explain something or name who is blamed.
@@ -126,7 +128,7 @@ def group_pages(rows: list[Row]) -> list[list[Row]]:
 
 def contains(text: str | None, quote: str | None) -> bool:
     def norm(s: str) -> str:
-        return " ".join(s.split()).casefold()
+        return " ".join(s.split()).casefold().translate(STRAIGHT_QUOTES)
     return bool(text and quote and norm(quote) in norm(text))
 
 

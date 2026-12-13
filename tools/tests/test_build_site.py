@@ -66,6 +66,15 @@ def test_one_snapshot_flips_are_left_out_of_changes():
     assert len(build(history(False, False, True), {}, empty)["changes"]) == 1
 
 
+def test_a_flip_on_wording_in_both_versions_is_not_a_change():
+    def changes(old_text: str) -> list[dict[str, object]]:
+        snaps = [snap(1, site("a.gov", False, text="old")), snap(2, site("a.gov", False, text="old")),
+                 snap(3, site("a.gov", True, text="new"))]
+        return build(snaps, {}, Traffic({}, {}), {"old": old_text, "new": "x quote a.gov"}.__getitem__)["changes"]
+    assert changes("menu\nQuote  a.gov\nfooter") == []
+    assert len(changes("menu")) == 1
+
+
 def test_shutdown_banners_are_matched_by_wording_not_agency():
     def banner(domain: str, agency: str) -> Site:
         s = site(domain, True)

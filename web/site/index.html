@@ -666,6 +666,7 @@
   <div class="stats-group">
     <div class="stats-group-label" id="stats-sites-label">Homepages</div>
     <div class="stats" id="stats-sites"></div>
+    <p class="chart-note">* Includes partisan posts in social media feeds shown on a homepage.</p>
   </div>
 
   <div class="stats-group" id="stats-reach-group" style="display:none">
@@ -748,6 +749,15 @@
         <em>Kinds of language</em> chart.
       </p>
       <p>
+        <strong>Social media feeds</strong> that an agency shows on its homepage count as part of the page, so a post can make the
+        page partisan, and the label can change as posts come and go. Feeds embedded in a separate frame, as some
+        widgets are, are not read.
+      </p>
+      <p>
+        <strong>Reminders to vote</strong> that name no party, politician or cause are not counted as partisan. The model
+        flags them, so a fixed rule removes them.
+      </p>
+      <p>
         Error, login, maintenance and near-empty pages are left out, as are sites that could not be loaded or that
         block automated visits. Percentages are of the homepages that could be read. The model makes mistakes,
         mostly on borderline wording, so quotes are shown for checking.
@@ -810,7 +820,8 @@
       <h3>Changes</h3>
       <p>
         A label that flips for a single snapshot and flips back is left out of the table above, because it is more often the model
-        wavering on the same wording than an edit to the page. It still counts in that day's figures.
+        wavering on the same wording than an edit to the page. A change is also left out if the quoted wording was on the page
+        both before and after. Both still count in each day's figures.
       </p>
       <p>This project is independent and not affiliated with any government agency.</p>
     </div>
@@ -1075,9 +1086,9 @@ function renderStats() {
   const same = site.comparison;
   document.getElementById('stats-sites-label').textContent = `Homepages, ${last.label}`;
   document.getElementById('stats-sites').innerHTML = tiles([
-    { value: last.pages_pct.toFixed(1) + '%', label: 'Of homepages are partisan', partisan: true,
+    { value: last.pages_pct.toFixed(1) + '%', label: 'Of homepages are partisan*', partisan: true,
       note: `${last.partisan_pages} of ${last.pages} different homepages` },
-    { value: last.domains_pct.toFixed(1) + '%', label: 'Of .gov addresses open a partisan homepage', partisan: true,
+    { value: last.domains_pct.toFixed(1) + '%', label: 'Of .gov addresses open a partisan homepage*', partisan: true,
       note: `${last.partisan_domains} of ${last.domains} addresses; several can open the same homepage` },
     ...(same ? [{ value: `${same.partisan_before} <span class="arrow">→</span> ${same.partisan_after}`,
       label: `Partisan addresses, ${same.before} to ${same.after}`,

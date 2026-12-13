@@ -39,6 +39,11 @@ def test_flip_without_new_wording_is_borderline():
     assert ch.started[0].borderline and ch.stopped[0].borderline
 
 
+def test_straightened_quotation_marks_still_match():
+    ch = find_changes([row("a.gov", True, False, quote="haven't \"voted\"", prev_text="If you haven’t “voted” yet")])
+    assert ch.started[0].borderline
+
+
 def test_priority_high_for_many_firm_changes_only():
     few = changes_message(find_changes([row(f"a{i}.gov", True, False) for i in range(4)]))
     many = changes_message(find_changes([row(f"a{i}.gov", True, False) for i in range(5)]))
