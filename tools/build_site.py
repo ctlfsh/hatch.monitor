@@ -87,6 +87,7 @@ class Site:
     rationale: str
     types: list[str]
     category: str = "agency"
+    blame: str = ""
 
 
 @dataclass
@@ -283,6 +284,21 @@ def label_changes(snaps: list[Snapshot]) -> list[dict[str, object]]:
     return [change for _, _, change in sorted(out, key=lambda c: (-c[0], c[1]))]
 
 
+def blame_banners(before: Snapshot, after: Snapshot) -> list[dict[str, object]]:
+    """Each wording that blamed a party for the shutdown, with the domains showing it before and after.
+    Agencies shared one sentence with their own name in it, so the name doesn't make a new wording."""
+    def by_wording(snap: Snapshot) -> dict[str, list[str]]:
+        out: defaultdict[str, list[str]] = defaultdict(list)
+        for page in snap.pages:
+            for s in page.sites:
+                if s.blame:
+                    out[re.sub(r"activities of [A-Z]+ ", "activities of [agency] ", s.blame)].append(s.domain)
+        return out
+    old, new = by_wording(before), by_wording(after)
+    return [{"text": text, "before": sorted(old.get(text, [])), "after": sorted(new.get(text, []))}
+            for text in sorted(old.keys() | new.keys(), key=lambda t: (-len(old.get(t, [])), -len(new.get(t, [])), t))]
+
+
 def notable_events(snaps: list[Snapshot]) -> list[dict[str, object]]:
     out: list[dict[str, object]] = []
     for i, snap in enumerate(snaps):
@@ -292,7 +308,8 @@ def notable_events(snaps: list[Snapshot]) -> list[dict[str, object]]:
             both = before.keys() & now.keys()
             out.append({"label": NOTABLE_EVENTS[snap.label], "snapshot": i,
                         "stopped": sum(before[d] and not now[d] for d in both),
-                        "started": sum(now[d] and not before[d] for d in both)})
+                        "started": sum(now[d] and not before[d] for d in both),
+                        "banners": blame_banners(snaps[i - 1], snap)})
     return out
 
 
@@ -304,7 +321,7 @@ def load_archive(model: str, prompt_version: str, categories: dict[str, str]) ->
     texts = data["texts"]
     return [Snapshot(date.fromisoformat(s["date"]), s["label"], False,
                      [Site(domain, domain, h, texts[h]["partisan"], texts[h].get("quote") or "",
-                           texts[h].get("rationale") or "", texts[h]["types"], categories.get(domain, "agency"))
+                           texts[h].get("rationale") or "", texts[h]["types"], categories.get(domain, "agency"), texts[h].get("blame", ""))
                       for domain, h in s["sites"].items()])
             for s in data["snapshots"]]
 

@@ -10,11 +10,16 @@ import argparse
 import csv
 import hashlib
 import json
+import re
 import sys
 from pathlib import Path
 
 OUT = Path(__file__).parent / "data" / "v1_archive.json"
 MIN_WORDS = 50
+# A sentence that names a party or its supporters and the shutdown, in either order: the banners of fall 2025.
+_PARTY, _SHUTDOWN = r"\b(?:democrat|republican|radical left|schumer)", r"\bshut ?down"
+BLAME = re.compile(rf"[^.!?\n]*{_PARTY}[^.!?\n]*{_SHUTDOWN}[^.!?\n]*[.!?]?"
+                   rf"|[^.!?\n]*{_SHUTDOWN}[^.!?\n]*{_PARTY}[^.!?\n]*[.!?]?", re.IGNORECASE)
 OTHER_BRANCHES = {"Federal - Legislative", "Federal - Judicial"}
 
 # A run could cross midnight, so the file it came from names the snapshot.
@@ -68,6 +73,8 @@ def main() -> None:
                 sites[r["source_file"]][domain] = text_hash
                 partisan = label["label"] == "partisan"
                 texts[text_hash] = {"partisan": partisan, "types": sorted({f["type"] for f in label["findings"]})}
+                if blame := BLAME.search(text):
+                    texts[text_hash]["blame"] = " ".join(blame.group().split())
                 if partisan:
                     texts[text_hash] |= {"quote": label["partisan_quote"], "rationale": label["rationale"]}
     if missing:

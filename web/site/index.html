@@ -558,6 +558,26 @@
     .panel-title { font-size: 0.8rem; font-weight: 600; color: #444; margin-bottom: 0.4rem; }
     .chart-legend { display: flex; flex-wrap: wrap; gap: 0.4rem 1.1rem; font-size: 0.78rem; color: #555; margin-bottom: 0.9rem; }
     .chart-legend i { display: inline-block; width: 16px; height: 3px; border-radius: 2px; margin-right: 0.4rem; vertical-align: middle; }
+    .story-lead { font-size: 1rem; color: #333; max-width: 70ch; margin-bottom: 1.25rem; }
+    .story-link { color: #b07a00; font-weight: 600; font-size: 0.875rem; text-decoration: none; }
+    .story-link:hover { text-decoration: underline; }
+    .banner-key { font-size: 0.78rem; color: #555; margin: 1.5rem 0 0.5rem; }
+    .banner-key span { margin-right: 0.9rem; }
+    .banner-key i { display: inline-block; width: 12px; height: 10px; border-radius: 2px; margin-right: 0.35rem; }
+    .banner-key i.morning, .banner-bar.morning i { background: #c0392b; }
+    .banner-key i.evening, .banner-bar.evening i { background: #8a8a8a; }
+    .banner { display: grid; grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr); gap: 0.4rem 1.5rem; align-items: center;
+              padding: 0.85rem 0; border-top: 1px solid #eee; }
+    .banner blockquote { font-size: 0.9rem; font-style: italic; color: #333; overflow-wrap: anywhere; }
+    .banner details { grid-column: 1 / -1; font-size: 0.8rem; }
+    .banner-bar { display: flex; align-items: center; gap: 0.5rem; font-size: 0.8rem; color: #444; height: 18px; padding-right: 2rem; }
+    .banner-bar i { display: block; height: 10px; border-radius: 0 3px 3px 0; min-width: 1px; }
+    .banner-bar span { flex: none; margin-right: -2rem; }
+    .banner-sites { display: flex; flex-wrap: wrap; gap: 0.3rem; margin-top: 0.5rem; }
+    .banner-sites a { color: #444; text-decoration: none; background: #efefec; border: 1px solid transparent; border-radius: 3px; padding: 0.1rem 0.4rem; }
+    .banner-sites a.kept { border-color: #8a8a8a; background: #fff; }
+    .banner-sites a:hover { text-decoration: underline; }
+    @media (max-width: 600px) { .banner { grid-template-columns: 1fr; } }
     .data-table { margin-top: 1.25rem; font-size: 0.82rem; }
     details summary { cursor: pointer; color: #555; }
     .table-scroll { overflow-x: auto; }
@@ -659,11 +679,18 @@
     <div class="chart-legend" id="chart-legend"></div>
     <div class="panels" id="panels"></div>
     <p class="chart-note" id="chart-note"></p>
-    <div id="notable-callouts"></div>
     <details class="data-table">
       <summary>Show the numbers as a table</summary>
       <div class="table-scroll"><table class="flips-table" id="data-table"></table></div>
     </details>
+  </section>
+
+  <section id="story" style="display:none">
+    <h2>The day the shutdown banners came down</h2>
+    <p class="story-lead" id="story-lead"></p>
+    <div class="stats" id="story-stats"></div>
+    <div id="story-banners"></div>
+    <p><a href="#search" class="story-link" id="story-link">See every partisan homepage from that morning →</a></p>
   </section>
 
   <section>
@@ -1196,17 +1223,52 @@ function showView(name) {
 }
 
 function renderEvents() {
-  document.getElementById('notable-callouts').innerHTML = site.events.map(e => `
-    <div class="notable-callout">
-      <strong>${escHtml(e.label)}</strong>
-      ${e.stopped} domains stopped showing partisan content between the
-      ${escHtml(site.snapshots[e.snapshot - 1].label)} and ${escHtml(site.snapshots[e.snapshot].label)} snapshots${e.started ? `, and ${e.started} started` : ''}.
-      <a href="#search" data-snapshot="${e.snapshot - 1}">See the pages before the change →</a>
-    </div>`).join('');
-  document.querySelectorAll('#notable-callouts a').forEach(a => a.addEventListener('click', () => {
-    document.getElementById('date-filter').value = a.dataset.snapshot;
+  const e = site.events.find(x => x.banners.length);
+  if (!e) return;
+  const before = site.snapshots[e.snapshot - 1], after = site.snapshots[e.snapshot];
+  const count = key => new Set(e.banners.flatMap(b => b[key])).size;
+  const had = count('before'), left = count('after');
+  const over = e.banners.filter(b => !b.before.length && /\bover\b/i.test(b.text)).flatMap(b => b.after).length;
+  const change = (label, from, to, note) => `
+    <div class="stat">
+      <div class="stat-value">${from} <span class="arrow">→</span> ${to}</div>
+      <div class="stat-label">${label}</div>
+      <div class="stat-footnote">${note}</div>
+    </div>`;
+  document.getElementById('story').style.display = '';
+  document.getElementById('story-lead').textContent =
+    `The government shutdown ended on the night of November 12, 2025. Early the next morning, ${had} agency .gov addresses ` +
+    `still carried a message pinning it on Democrats or the “radical left”. By that evening ${left} did` +
+    `${over ? `, and ${over} of those had switched to announcing that it was over` : ''}. ` +
+    `Across all kinds of partisan language, ${e.stopped} addresses went from partisan to not partisan between the two scans, and ${e.started} went the other way.`;
+  document.getElementById('story-stats').innerHTML = [
+    change('Addresses with a shutdown message', had, left, 'Morning and evening of November 13'),
+    change('Of homepages are partisan', before.pages_pct.toFixed(1) + '%', after.pages_pct.toFixed(1) + '%',
+      `${before.partisan_pages} of ${before.pages}, then ${after.partisan_pages} of ${after.pages}`),
+    ...(before.visits && after.visits ? [change('Of tracked visits', before.visits.reach_pct.toFixed(1) + '%', after.visits.reach_pct.toFixed(1) + '%',
+      "Sites with a partisan homepage, on the same day's traffic")] : []),
+  ].join('');
+
+  const rows = e.banners.filter(b => Math.max(b.before.length, b.after.length) > 1);
+  const rare = e.banners.length - rows.length;
+  const widest = Math.max(...rows.flatMap(b => [b.before.length, b.after.length]));
+  const bar = (n, when) => `<div class="banner-bar ${when}"><i style="width:${100 * n / widest}%"></i><span>${n}</span></div>`;
+  const chip = (d, gone) => `<a href="https://${escHtml(d)}" target="_blank" rel="noopener"${gone ? '' : ' class="kept"'}>${escHtml(d)}</a>`;
+  document.getElementById('story-banners').innerHTML = `
+    <div class="banner-key"><span><i class="morning"></i>Morning</span><span><i class="evening"></i>Evening</span> addresses showing each message, November 13, 2025</div>` +
+    rows.map(b => `
+    <div class="banner">
+      <blockquote>${escHtml(b.text)}</blockquote>
+      <div>${bar(b.before.length, 'morning')}${bar(b.after.length, 'evening')}</div>
+      <details><summary>Which addresses</summary><div class="banner-sites">${
+        [...new Set([...b.before, ...b.after])].sort().map(d => chip(d, !b.after.includes(d))).join('')}</div>
+        <p class="chart-note">Outlined addresses still showed it in the evening.</p></details>
+    </div>`).join('') +
+    (rare ? `<p class="chart-note">${rare} other wording${rare === 1 ? '' : 's'} appeared on a single address each and ${rare === 1 ? 'is' : 'are'} included in the totals.</p>` : '');
+  document.getElementById('story-link').addEventListener('click', () => {
+    document.getElementById('date-filter').value = e.snapshot - 1;
     applyFilters();
-  }));
+  });
 }
 
 function renderTable() {

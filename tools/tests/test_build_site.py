@@ -65,6 +65,20 @@ def test_one_snapshot_flips_are_left_out_of_changes():
     assert len(build(history(False, False, True), {}, empty)["changes"]) == 1
 
 
+def test_shutdown_banners_are_matched_by_wording_not_agency():
+    def banner(domain: str, agency: str) -> Site:
+        s = site(domain, True)
+        s.blame = f"Mission-critical activities of {agency} will continue during the Democrat-led government shutdown."
+        return s
+    before = Snapshot(date(2025, 11, 13), "Nov 13, 2025 AM", False, [banner("hiv.gov", "HHS"), banner("flu.gov", "CDC")])
+    after = Snapshot(date(2025, 11, 13), "Nov 13, 2025 PM", False, [banner("hiv.gov", "HHS"), site("flu.gov", False)])
+    (event,) = build([before, after], {}, Traffic({}, {}))["events"]
+    assert (event["stopped"], event["started"]) == (1, 0)
+    assert event["banners"] == [{
+        "text": "Mission-critical activities of [agency] will continue during the Democrat-led government shutdown.",
+        "before": ["flu.gov", "hiv.gov"], "after": ["hiv.gov"]}]
+
+
 def test_a_day_still_filling_up_is_not_complete():
     assert looks_complete(3600, 4600)
     assert not looks_complete(1815, 4600)

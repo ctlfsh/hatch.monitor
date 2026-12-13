@@ -57,6 +57,10 @@ def test_shutdown_wording():
     for text in ("Due to the ongoing government shutdown, this site is not updated", "the Democrat shutdown",
                  "Democrats shut down the government", "during a lapse in federal funding"):
         assert SHUTDOWN.search(text)
+    for banner in ("activities of HHS will continue during the Democrat-led government shutdown.",
+                   "The radical left has chosen to shut down the United States government",
+                   "the Democrats’ Shutdown"):
+        assert SHUTDOWN.search(banner)
     assert not SHUTDOWN.search("Exhibits: Health care, Government shutdown, Climate")
 
 

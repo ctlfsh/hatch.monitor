@@ -34,7 +34,8 @@ QUOTE_CHARS = 160
 SHUTDOWN = re.compile(
     r"lapse (in|of) (federal |government )?(appropriations|funding)|funding lapse"
     r"|(due to|because of|during|result of) (the |a |this )?((current|ongoing|partial|federal) )*(government )?shutdown"
-    r"|\b(schumer|democrat\w*|republican\w*) shutdown|shut(ting)? ?down the (federal )?government",
+    r"|\b(schumer|democrat\w*|republican\w*|radical left)(-led)?['’]? (government )?shutdown"
+    r"|shut(ting)? ?down the (federal |united states |u\.?s\.? )?government",
     re.IGNORECASE)
 
 # Each agency URL's result in the cycle next to its last result before the cycle, same prompt version.
