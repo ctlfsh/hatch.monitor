@@ -69,7 +69,7 @@ def main():
 
     db_url = load_env()
 
-    print(f"Fetching CISA CSV ...")
+    print("Fetching CISA CSV ...")
     cisa_rows = fetch_cisa_csv()
     filtered = filter_rows(cisa_rows, args.domain_type, args.all_types)
     scope = "all types" if args.all_types else f'"{args.domain_type}"'
