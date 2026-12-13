@@ -79,6 +79,16 @@ def test_shutdown_banners_are_matched_by_wording_not_agency():
         "before": ["flu.gov", "hiv.gov"], "after": ["hiv.gov"]}]
 
 
+def test_periods_are_compared_on_the_addresses_read_in_both():
+    old = Snapshot(date(2026, 2, 8), "Feb 8, 2026", False, [site("a.gov", True), site("b.gov", False), site("gone.gov", True)])
+    new = snap(12, site("a.gov", True), site("b.gov", True), site("new.gov", True), site("other.gov", False))
+    empty = Traffic({}, {})
+    assert build([old, new], {}, empty)["comparison"] == {
+        "before": "Feb 8, 2026", "after": "12/12", "addresses": 2, "partisan_before": 1, "partisan_after": 2,
+        "added": 2, "added_partisan": 1}
+    assert build([new], {}, empty)["comparison"] is None
+
+
 def test_a_day_still_filling_up_is_not_complete():
     assert looks_complete(3600, 4600)
     assert not looks_complete(1815, 4600)

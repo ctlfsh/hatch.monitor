@@ -679,6 +679,7 @@
     <div class="chart-legend" id="chart-legend"></div>
     <div class="panels" id="panels"></div>
     <p class="chart-note" id="chart-note"></p>
+    <p class="chart-note" id="chart-comparison"></p>
     <details class="data-table">
       <summary>Show the numbers as a table</summary>
       <div class="table-scroll"><table class="flips-table" id="data-table"></table></div>
@@ -749,7 +750,8 @@
         mostly on borderline wording, so quotes are shown for checking.
       </p>
       <p>
-        Both periods were labelled by the same model with the same prompt, so they can be compared. Figures published
+        Both periods were labelled by the same model with the same prompt, but the second period covers more sites.
+        <span id="method-comparison"></span> Figures published
         here before December 2026 came from a different model, which read only the first 4,000 characters of each page
         and had a few manual corrections.
       </p>
@@ -1047,15 +1049,16 @@ function tiles(items) {
 
 function renderStats() {
   const last = site.snapshots.at(-1);
-  const old = site.snapshots.filter(s => !s.daily).at(-1);
+  const same = site.comparison;
   document.getElementById('stats-sites-label').textContent = `Homepages, ${last.label}`;
   document.getElementById('stats-sites').innerHTML = tiles([
     { value: last.pages_pct.toFixed(1) + '%', label: 'Of homepages are partisan', partisan: true,
       note: `${last.partisan_pages} of ${last.pages} different homepages` },
     { value: last.domains_pct.toFixed(1) + '%', label: 'Of .gov addresses open a partisan homepage', partisan: true,
       note: `${last.partisan_domains} of ${last.domains} addresses; several can open the same homepage` },
-    ...(old ? [{ value: old.pages_pct.toFixed(1) + '%', label: `Of homepages were partisan on ${old.label}`,
-      note: `${old.partisan_pages} of ${old.pages} different homepages` }] : []),
+    ...(same ? [{ value: `${same.partisan_before} <span class="arrow">→</span> ${same.partisan_after}`,
+      label: `Partisan addresses, ${same.before} to ${same.after}`,
+      note: `Among the ${same.addresses} addresses read on both days` }] : []),
     { value: site.snapshots.length, label: 'Snapshots', note: `since ${site.snapshots[0].label}` },
   ]);
 
@@ -1371,6 +1374,14 @@ function showMoreChanges() {
   document.getElementById('more-changes').style.display = changesShown < site.changes.length ? 'block' : 'none';
 }
 
+function comparisonNote() {
+  const c = site.comparison;
+  if (!c) return '';
+  return `The two periods do not cover the same sites. Of the ${c.addresses} addresses read on both ${c.before} and ${c.after}, ` +
+    `${c.partisan_before} were partisan on the first date and ${c.partisan_after} on the second. Another ${c.added} addresses, ` +
+    `${c.added_partisan} of them partisan, were read only on the second: some are new or were not checked before, others could not be read.`;
+}
+
 function renderMethod() {
   document.getElementById('method-model').textContent = site.model;
   document.getElementById('method-prompt').textContent = site.prompt_version;
@@ -1379,6 +1390,7 @@ function renderMethod() {
     document.getElementById('method-coverage').textContent =
       `On ${visited.label}, ${visited.visits.hosts} of the tracked sites had traffic data.`;
   }
+  for (const id of ['method-comparison', 'chart-comparison']) document.getElementById(id).textContent = comparisonNote();
   document.getElementById('last-updated').textContent = new Date(site.built_at).toLocaleString('en-US', { dateStyle: 'medium', timeStyle: 'short' });
 }
 

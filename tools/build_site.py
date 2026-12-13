@@ -130,6 +130,7 @@ class SiteData(TypedDict):
     pages: list[dict[str, object]]
     changes: list[dict[str, object]]
     events: list[dict[str, object]]
+    comparison: dict[str, object] | None
     sites_tracked: int
 
 
@@ -313,6 +314,19 @@ def notable_events(snaps: list[Snapshot]) -> list[dict[str, object]]:
     return out
 
 
+def same_addresses(snaps: list[Snapshot]) -> dict[str, object] | None:
+    """The last archived snapshot against the latest daily one, over the addresses read in both. Daily scraping
+    reaches sites that were new or blocked the older scraper, which moves the overall share by itself."""
+    old = next((s for s in reversed(snaps) if not s.daily), None)
+    if old is None or not snaps[-1].daily:
+        return None
+    before, after = ({s.domain: s.partisan for p in snap.pages for s in p.sites} for snap in (old, snaps[-1]))
+    both, added = before.keys() & after.keys(), after.keys() - before.keys()
+    return {"before": old.label, "after": snaps[-1].label, "addresses": len(both),
+            "partisan_before": sum(before[d] for d in both), "partisan_after": sum(after[d] for d in both),
+            "added": len(added), "added_partisan": sum(after[d] for d in added)}
+
+
 def load_archive(model: str, prompt_version: str, categories: dict[str, str]) -> list[Snapshot]:
     data = json.loads(ARCHIVE.read_text(encoding="utf-8"))
     if (data["model"], data["prompt_version"]) != (model, prompt_version):
@@ -356,6 +370,7 @@ def build(snaps: list[Snapshot], hosts: dict[str, str], traffic: Traffic) -> Sit
         "pages": pages_seen(snaps, hosts, traffic),
         "changes": label_changes(snaps),
         "events": notable_events(snaps),
+        "comparison": same_addresses(snaps),
         "sites_tracked": len({s.domain for snap in snaps for s in snap.sites}),
     }
 
