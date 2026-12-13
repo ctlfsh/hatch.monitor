@@ -72,6 +72,12 @@ def test_invalid_label_is_content_error(client: LLMClient, monkeypatch: pytest.M
         client.classify("text")
 
 
+def test_unloaded_model_is_a_system_error(client: LLMClient, monkeypatch: pytest.MonkeyPatch):
+    serve(monkeypatch, FakeResp(400, {"error": {"message": "No model loaded. Call POST /inference/load first."}}))
+    with pytest.raises(LLMSystemError):
+        client.classify("text")
+
+
 def test_400_is_content_error(client: LLMClient, monkeypatch: pytest.MonkeyPatch):
     calls = serve(monkeypatch, FakeResp(400, {"error": "bad"}))
     with pytest.raises(LLMContentError):

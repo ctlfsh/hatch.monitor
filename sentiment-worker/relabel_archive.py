@@ -17,11 +17,12 @@ from pathlib import Path
 
 import requests
 
-from llm import LLMClient, LLMContentError, chunk_text
+from llm import LLMClient, LLMContentError, LLMSystemError, chunk_text
 from worker import parse_thinking, reported_prompt_version, with_findings
 
 MIN_WORDS = 50
-WORKERS = 4
+WORKERS = 2
+RETRY_SECONDS = 60
 log = logging.getLogger("relabel")
 
 
@@ -88,11 +89,15 @@ def main() -> None:
     log.info("%d distinct texts, %d done, %d to do", len(texts), len(texts) - len(todo), len(todo))
 
     def one(item: tuple[str, str]) -> dict[str, object] | None:
-        try:
-            return label(*item, llm, chunk_chars) | versions
-        except LLMContentError as e:
-            log.warning("%s skipped: %s", item[0], str(e)[:200])
-            return None
+        while True:
+            try:
+                return label(*item, llm, chunk_chars) | versions
+            except LLMContentError as e:
+                log.warning("%s skipped: %s", item[0], str(e)[:200])
+                return None
+            except LLMSystemError as e:
+                log.warning("model unavailable, trying again in %ds: %s", RETRY_SECONDS, str(e)[:200])
+                time.sleep(RETRY_SECONDS)
 
     batch = WORKERS * 5
     with args.out.open("a", encoding="utf-8") as out, ThreadPoolExecutor(WORKERS) as pool:
