@@ -947,10 +947,10 @@ const typePct = (s, key) => 100 * (s.types[key] || 0) / s.pages;
 const VIEWS = {
   pages: {
     button: 'Partisan share', unit: '%',
-    note: 'Share of readable executive-branch homepages with partisan language. A page reached from several domains counts once as a page, and once per domain in the second line.',
+    note: 'Share of readable executive-branch homepages with partisan language. Several addresses can open the same homepage: the red line counts it once, the gray line counts every address.',
     series: [
-      { label: 'Of distinct pages', color: PARTISAN, width: 2.5, value: s => s.pages_pct, detail: s => `${s.partisan_pages} of ${s.pages}` },
-      { label: 'Of domains', color: CONTEXT, width: 1.5, value: s => s.domains_pct, detail: s => `${s.partisan_domains} of ${s.domains}` },
+      { label: 'Of different homepages', color: PARTISAN, width: 2.5, value: s => s.pages_pct, detail: s => `${s.partisan_pages} of ${s.pages}` },
+      { label: 'Of .gov addresses', color: CONTEXT, width: 1.5, value: s => s.domains_pct, detail: s => `${s.partisan_domains} of ${s.domains}` },
     ],
   },
   types: {
@@ -1023,12 +1023,12 @@ function renderStats() {
   const old = site.snapshots.filter(s => !s.daily).at(-1);
   document.getElementById('stats-sites-label').textContent = `Homepages, ${last.label}`;
   document.getElementById('stats-sites').innerHTML = tiles([
-    { value: last.pages_pct.toFixed(1) + '%', label: 'Of pages are partisan', partisan: true,
-      note: `${last.partisan_pages} of ${last.pages} distinct pages` },
-    { value: last.domains_pct.toFixed(1) + '%', label: 'Of domains lead to one', partisan: true,
-      note: `${last.partisan_domains} of ${last.domains} domains` },
-    ...(old ? [{ value: old.pages_pct.toFixed(1) + '%', label: `Of pages on ${old.label}`,
-      note: `${old.partisan_pages} of ${old.pages} distinct pages` }] : []),
+    { value: last.pages_pct.toFixed(1) + '%', label: 'Of homepages are partisan', partisan: true,
+      note: `${last.partisan_pages} of ${last.pages} different homepages` },
+    { value: last.domains_pct.toFixed(1) + '%', label: 'Of .gov addresses open a partisan homepage', partisan: true,
+      note: `${last.partisan_domains} of ${last.domains} addresses; several can open the same homepage` },
+    ...(old ? [{ value: old.pages_pct.toFixed(1) + '%', label: `Of homepages were partisan on ${old.label}`,
+      note: `${old.partisan_pages} of ${old.pages} different homepages` }] : []),
     { value: site.snapshots.length, label: 'Snapshots', note: `since ${site.snapshots[0].label}` },
   ]);
 
