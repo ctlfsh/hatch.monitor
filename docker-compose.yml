@@ -10,9 +10,10 @@ services:
       - postgres_data:/var/lib/postgresql/data
       - ./db/init.sql:/docker-entrypoint-initdb.d/init.sql
     ports:
-      - "127.0.0.1:5432:5432"
+      - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U sentimentor -d sentimentor"]
+      # TCP, not the socket: while init.sql runs, a temporary server already answers on the socket
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U sentimentor -d sentimentor"]
       interval: 10s
       timeout: 5s
       retries: 5
@@ -23,6 +24,7 @@ services:
         max-file: "3"
 
   coordinator:
+    image: ghcr.io/ctlfsh/sentimentor-coordinator:${IMAGE_TAG:-dev}
     build: ./coordinator
     restart: unless-stopped
     depends_on:
@@ -42,9 +44,14 @@ services:
       STATUS_CACHE_SECONDS: ${STATUS_CACHE_SECONDS:-10}
       JOB_TIMEOUT_SECONDS: ${JOB_TIMEOUT_SECONDS:-300}
     volumes:
-      - ./coordinator/keys.json:/app/keys.json:ro
+      - ${KEYS_PATH:-./coordinator/keys.json}:/app/keys.json:ro
     ports:
-      - "${COORDINATOR_BIND:-127.0.0.1}:8000:8000"
+      - "${COORDINATOR_BIND:-127.0.0.1}:${COORDINATOR_PORT:-8000}:8000"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://localhost:8000/healthz', timeout=5)"]
+      interval: 10s
+      timeout: 10s
+      retries: 6
     logging:
       driver: json-file
       options:
@@ -52,6 +59,7 @@ services:
         max-file: "3"
 
   sentiment-worker:
+    image: ghcr.io/ctlfsh/sentimentor-sentiment-worker:${IMAGE_TAG:-dev}
     build: ./sentiment-worker
     restart: unless-stopped
     depends_on:
@@ -81,6 +89,7 @@ services:
         max-file: "3"
 
   scraper-worker-1:
+    image: ghcr.io/ctlfsh/sentimentor-scraper-worker:${IMAGE_TAG:-dev}
     build: ./scraper-worker
     restart: unless-stopped
     init: true
@@ -103,6 +112,7 @@ services:
         max-file: "3"
 
   scraper-worker-2:
+    image: ghcr.io/ctlfsh/sentimentor-scraper-worker:${IMAGE_TAG:-dev}
     build: ./scraper-worker
     restart: unless-stopped
     init: true
@@ -125,6 +135,7 @@ services:
         max-file: "3"
 
   tools:
+    image: ghcr.io/ctlfsh/sentimentor-tools:${IMAGE_TAG:-dev}
     build: ./tools
     profiles: ["tools"]
     user: "${HOST_UID:-1000}:${HOST_GID:-1000}"
@@ -135,7 +146,7 @@ services:
       HOME: /tmp
     volumes:
       - ./tools:/app/tools
-      - ./web/site:/app/web/site
+      - ${SITE_DIR:-./web/site}:/app/web/site
       - ./db:/app/db:ro
     working_dir: /app
 
@@ -144,9 +155,10 @@ services:
     profiles: ["web"]
     restart: unless-stopped
     volumes:
-      - ./web/site:/usr/share/nginx/html:ro
+      - ${SITE_DIR:-./web/site}:/usr/share/nginx/html:ro
+      - ./web/nginx.conf:/etc/nginx/conf.d/default.conf:ro
     ports:
-      - "127.0.0.1:8080:80"
+      - "${WEB_BIND:-127.0.0.1}:${WEB_PORT:-8080}:80"
 
   pgweb:
     image: sosedoff/pgweb
@@ -160,6 +172,7 @@ services:
       - "127.0.0.1:8081:8081"
 
   scheduler:
+    image: ghcr.io/ctlfsh/sentimentor-tools:${IMAGE_TAG:-dev}
     build: ./tools
     restart: unless-stopped
     user: "${HOST_UID:-1000}:${HOST_GID:-1000}"
@@ -191,7 +204,7 @@ services:
       HOME: /tmp
     volumes:
       - ./tools:/app/tools
-      - ./web/site:/app/web/site
+      - ${SITE_DIR:-./web/site}:/app/web/site
     working_dir: /app
     command: python tools/scheduler.py
     logging:
