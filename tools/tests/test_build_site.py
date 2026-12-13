@@ -40,7 +40,8 @@ def test_pages_domains_and_shared_hosts_are_counted_once():
     (row,) = data["snapshots"]
     assert (row["partisan_pages"], row["pages"], row["partisan_domains"], row["domains"]) == (1, 2, 2, 3)
     assert row["types"] == {"praise": 1}
-    assert row["visits"] == {"partisan": 60, "total": 100, "reach_pct": 60.0, "hosts": 2}
+    assert row["visits"] == {"partisan": 60, "total": 100, "reach_pct": 60.0, "hosts": 2,
+                             "top": {"host": "home.t.gov", "visits": 60}}
     assert [(p["domain"], p["also"], p["category"]) for p in data["pages"]] == \
         [("t.gov", ["ust.gov"], "agency"), ("old.gov", [], "archive")]
 

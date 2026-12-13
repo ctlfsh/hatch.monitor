@@ -671,6 +671,7 @@
   <div class="stats-group" id="stats-reach-group" style="display:none">
     <div class="stats-group-label">Visits to partisan homepages' sites</div>
     <div class="stats" id="stats-reach"></div>
+    <p class="chart-note" id="top-site"></p>
   </div>
 
   <section>
@@ -784,15 +785,25 @@
         <code>treasury.gov</code>), once per host. Other subdomains are not added. For the 2025–26 snapshots, today's landing addresses are assumed.
       </p>
       <p>
-        <strong>The White House is not in DAP.</strong> <code>whitehouse.gov</code> does not report its visits, and neither do
-        many smaller sites, so these figures leave them out and understate the real reach. <span id="method-coverage"></span>
+        <strong>DAP has no usable count for the White House.</strong> <code>whitehouse.gov</code> is missing on most days and
+        showed fewer than 200 visits a day when it did appear, in November 2026. Many smaller sites are missing too, so these
+        figures understate the real reach. <span id="method-coverage"></span>
         DAP takes several days to complete a day's figures, so visits run a few days behind the labels.
+      </p>
+      <p>
+        <strong>White House estimate:</strong> very roughly 150,000 to 450,000 visits a day, worked out in December 2026 and kept
+        out of every total and chart. It comes from the popularity tiers in Google's
+        <a href="https://developer.chrome.com/docs/crux/methodology" target="_blank" rel="noopener">Chrome UX Report</a>
+        (<a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noopener">CC BY 4.0</a>):
+        <code>whitehouse.gov</code> was among the 5,000 most popular sites for US Chrome users, and the range is based on DAP visits to other
+        .gov sites in that tier in October and November 2026. Two commercial estimates, checked against DAP on other agencies, gave a similar
+        range. A site's tier is a weak guide: across .gov sites it came within a factor of two of the DAP count less than half the time.
       </p>
       <p>
         <strong>Daily estimate:</strong> a site's visits count for the days between two snapshots only if its
         homepage was partisan in both. The longest such stretch is the 77 days from November 13, 2025 to January 29, 2026;
         a page could have changed and changed back in that time. The cumulative total restarts in each period.
-        DAP's <code>(other)</code> bucket is excluded from total .gov traffic because of an
+        DAP's <code>(other)</code> bucket is excluded from the total traffic shown beside the estimate because of an
         <a href="https://github.com/18F/analytics.usa.gov/issues/1621" target="_blank" rel="noopener">unexplained spike</a>
         in January 2026.
       </p>
@@ -982,6 +993,9 @@ const TYPES = [
 const TYPE_LABEL = Object.fromEntries(TYPES.map(([key, label]) => [key, label]));
 const typePct = (s, key) => 100 * (s.types[key] || 0) / s.pages;
 
+// Worked out by hand in December 2026; the methodology section says how.
+const WHITE_HOUSE_RANGE = '150–450K';
+
 const VIEWS = {
   pages: {
     button: 'Partisan share', unit: '%',
@@ -999,7 +1013,7 @@ const VIEWS = {
   },
   traffic: {
     button: 'Share of visits', unit: '%', traffic: true,
-    note: 'Visits to sites whose homepage was partisan, as a share of visits to all tracked sites that report traffic. The White House does not report its visits, so it is not included.',
+    note: 'Visits to sites whose homepage was partisan, as a share of visits to all tracked sites that report traffic. The White House has no usable traffic data, so it is not included.',
     series: [{ label: 'Share of visits', color: PARTISAN, width: 2.5, value: s => s.visits?.reach_pct ?? null,
                detail: s => `${fmt(s.visits.partisan)} of ${fmt(s.visits.total)} visits` }],
   },
@@ -1078,10 +1092,18 @@ function renderStats() {
     { value: fmt(visited.visits.partisan), label: 'Visits in a day', partisan: true,
       note: `${visited.label}, the latest complete day` },
     { value: visited.visits.reach_pct.toFixed(1) + '%', label: 'Of tracked visits', partisan: true,
-      note: `${visited.visits.hosts} sites report traffic; the White House does not` },
+      note: `${visited.visits.hosts} sites have traffic data; the White House is left out` },
     ...site.periods.map(p => ({ value: fmt(p.total), label: 'Estimated total visits',
       note: `${dayLabel(p.from)} – ${dayLabel(p.to)}` })),
+    { value: WHITE_HOUSE_RANGE, label: 'White House visits a day',
+      note: 'Very rough estimate, not measured, and not in the other figures' },
   ]);
+  const { top, partisan } = visited.visits;
+  if (top.visits > partisan / 4) {
+    document.getElementById('top-site').textContent =
+      `${top.host} alone accounts for ${Math.round(100 * top.visits / partisan)}% of the partisan-site visits on ${visited.label}. ` +
+      'Visits count everyone who used a site, for any reason, whether or not they saw its homepage.';
+  }
 }
 
 // Two snapshots on one day sit at their own times, so the change between them shows.
@@ -1158,7 +1180,7 @@ function tooltipFor(view) {
       },
       afterBody: items => {
         const d = items[0].raw.d;
-        return d ? [`All .gov traffic that day: ${fmt(d.gov_total)} (7-day average ${fmt(d.gov_avg_7d)})`] : [];
+        return d ? [`All DAP traffic that day: ${fmt(d.gov_total)} (7-day average ${fmt(d.gov_avg_7d)})`] : [];
       },
     },
   };

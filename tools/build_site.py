@@ -183,8 +183,10 @@ def snapshot_row(snap: Snapshot, labels: dict[str, bool], traffic: Traffic) -> d
     if snap.day in traffic.totals:
         visits = {h: traffic.on(snap.day, h) for h in labels}
         total, partisan = sum(visits.values()), sum(v for h, v in visits.items() if labels[h])
+        top = max((h for h in labels if labels[h]), key=lambda h: visits[h], default="")
         row["visits"] = {"partisan": partisan, "total": total, "reach_pct": pct(partisan, total, 1),
-                         "hosts": sum(v > 0 for v in visits.values())}
+                         "hosts": sum(v > 0 for v in visits.values()),
+                         "top": {"host": top, "visits": visits.get(top, 0)}}
     return row
 
 
