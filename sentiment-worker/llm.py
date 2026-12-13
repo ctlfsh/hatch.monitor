@@ -450,6 +450,8 @@ class LLMClient:
             else:
                 if resp.status_code in NO_RETRY_SYSTEM:
                     raise LLMSystemError(f"HTTP {resp.status_code}: {resp.text[:200]}")
+                if resp.status_code == 400 and "no model loaded" in resp.text.lower():
+                    raise LLMSystemError(f"HTTP 400: {resp.text[:200]}")
                 if resp.status_code == 400:
                     raise LLMContentError(f"HTTP 400: {resp.text[:200]}")
                 if resp.status_code == 429:
