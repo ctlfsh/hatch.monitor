@@ -739,10 +739,12 @@
       <h3>How pages are labelled</h3>
       <p>
         A language model (<code id="method-model"></code>, prompt <code id="method-prompt"></code>) reads each page
-        in full, in sections of up to 4,000 characters. A page is <strong>partisan</strong> if any section attacks a party, the
-        previous administration, opponents or the press, or uses campaign-style rhetoric. The model also extracts the
-        exact phrases and their kind. Praise or promotion that stops short of that is not counted as partisan,
-        but it is included in the <em>Kinds of language</em> chart.
+        in full, in sections of up to 4,000 characters. A page is <strong>partisan</strong> if any section names, praises or blames a political party; attacks the
+        previous administration, opponents or the press; uses campaign slogans; or describes people or a political side in
+        contemptuous or inflammatory terms. Menu items and headlines count like any other text. The model also extracts the
+        exact phrases and their kind. Praise of officials, and programs branded with the sitting president's name
+        (<em>Presidential branding</em>), do not make a page partisan by themselves, but they are included in the
+        <em>Kinds of language</em> chart.
       </p>
       <p>
         Error, login, maintenance and near-empty pages are left out, as are sites that could not be loaded or that
@@ -750,7 +752,7 @@
         mostly on borderline wording, so quotes are shown for checking.
       </p>
       <p>
-        Both periods were labelled by the same model with the same prompt, but the second period covers more sites.
+        Both periods were labelled by the same model with the same prompt.
         <span id="method-comparison"></span> Figures published
         here before December 2026 came from a different model, which read only the first 4,000 characters of each page
         and had a few manual corrections.
@@ -760,12 +762,19 @@
         Many domains lead to the same page: <code>treasury.gov</code>, <code>treas.gov</code> and
         <code>ustreas.gov</code> all open <code>home.treasury.gov</code>. The headline counts each distinct page once.
         The domain figure counts every address that leads to partisan content. Domains are treated as one page when they land
-        on the same address or show identical text. Landing addresses have been recorded since December 12, 2026;
+        on the same address or show identical text. Landing addresses have been recorded since December 13, 2026;
         earlier snapshots are matched by identical text only.
       </p>
       <p>
         Two groups are kept out of the totals: archived White House sites from past administrations, which have their own
         filter above, and <code>voa.gov</code>, whose homepage is news coverage.
+      </p>
+      <h3>Shutdown messages</h3>
+      <p>
+        The messages in <em>The day the shutdown banners came down</em> were found by searching the page text, not by the model:
+        any sentence that mentions both a shutdown and a party, the &ldquo;radical left&rdquo; or Senator Schumer. Messages that
+        differ only in the agency's name are counted as one wording. The two scans ran from about midnight to 7am and from noon
+        to 7pm Eastern time on November 13, 2025.
       </p>
       <h3>Visits</h3>
       <p>
