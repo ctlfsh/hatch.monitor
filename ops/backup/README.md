@@ -5,6 +5,15 @@ size), kept 7 days locally plus monthlies, and copied to epee01 without `--delet
 its own dailies after 30 days). The procedure and restore steps are in `feature-backups.md`;
 the amendments are in `bugfixes-updates-dec.md` §6.3.
 
+Every run writes to a `.partial` file and renames it once checked, so a failed run can't damage an
+earlier backup. `NAME=something` makes an extra backup that daily pruning leaves alone.
+
+On the Mac, `launchd` runs `ops/deploy/nightly.sh` at 2:00 am, which sends an alert if the backup
+fails. Dumps are in `~/hatch/backups`, the log is `~/hatch/logs/backup.log`, and settings are in
+`~/hatch/deploy.env`. Installing it is described in `ci-cd-plan.md` §9. To run it now:
+
+    launchctl kickstart "gui/$(id -u)/watch.hatch.backup"
+
 Install on nalu01 (as root):
 
     install -m 755 ops/backup/sentimentor-backup.sh /usr/local/bin/

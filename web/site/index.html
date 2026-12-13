@@ -1083,16 +1083,12 @@ function tiles(items) {
 
 function renderStats() {
   const last = site.snapshots.at(-1);
-  const same = site.comparison;
   document.getElementById('stats-sites-label').textContent = `Homepages, ${last.label}`;
   document.getElementById('stats-sites').innerHTML = tiles([
     { value: last.pages_pct.toFixed(1) + '%', label: 'Of homepages are partisan*', partisan: true,
       note: `${last.partisan_pages} of ${last.pages} different homepages` },
     { value: last.domains_pct.toFixed(1) + '%', label: 'Of .gov addresses open a partisan homepage*', partisan: true,
       note: `${last.partisan_domains} of ${last.domains} addresses; several can open the same homepage` },
-    ...(same ? [{ value: `${same.partisan_before} <span class="arrow">→</span> ${same.partisan_after}`,
-      label: `Partisan addresses, ${same.before} to ${same.after}`,
-      note: `Among the ${same.addresses} addresses read on both days` }] : []),
     { value: site.snapshots.length, label: 'Snapshots', note: `since ${site.snapshots[0].label}` },
   ]);
 

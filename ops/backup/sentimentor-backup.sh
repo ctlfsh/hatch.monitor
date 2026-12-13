@@ -17,29 +17,30 @@ REMOTE_DAILY_KEEP="${REMOTE_DAILY_KEEP:-30}"
 MIN_BYTES="${MIN_BYTES:-1000000}"
 DOCKER="${DOCKER:-docker}"
 
-DATE=$(date +%Y-%m-%d)
 DAY=$(date +%d)
-FILEPATH="${LOCAL_DIR}/sentimentor-${DATE}.sql.gz"
+FILEPATH="${LOCAL_DIR}/sentimentor-${NAME:-$(date +%Y-%m-%d)}.sql.gz"
+PARTIAL="${FILEPATH}.partial"
 
 echo "=== Sentimentor backup started: $(date) ==="
 mkdir -p "${LOCAL_DIR}"
 
 # A failed dump must never leave a partial file behind that looks like a good backup.
-trap 'rm -f "${FILEPATH}"; echo "Backup FAILED; partial file removed" >&2' ERR
+trap 'rm -f "${PARTIAL}"; echo "Backup FAILED; partial file removed" >&2' ERR
 
 # --clean --if-exists: restores into a fresh volume whether or not init.sql already ran.
-"${DOCKER}" exec "${CONTAINER}" pg_dump --clean --if-exists -U "${DB_USER}" "${DB_NAME}" | gzip > "${FILEPATH}"
+"${DOCKER}" exec "${CONTAINER}" pg_dump --clean --if-exists -U "${DB_USER}" "${DB_NAME}" | gzip > "${PARTIAL}"
 
-gzip -t "${FILEPATH}"
-SIZE=$(wc -c < "${FILEPATH}" | tr -d ' ')
+gzip -t "${PARTIAL}"
+SIZE=$(wc -c < "${PARTIAL}" | tr -d ' ')
 if [ "${SIZE}" -lt "${MIN_BYTES}" ]; then
     echo "Dump is only ${SIZE} bytes (< MIN_BYTES=${MIN_BYTES}); treating as a failure" >&2
     false
 fi
+mv "${PARTIAL}" "${FILEPATH}"
 trap - ERR
 echo "Dump written and verified: ${FILEPATH} (${SIZE} bytes)"
 
-if [ "${DAY}" = "01" ]; then
+if [ "${DAY}" = "01" ] && [ -z "${NAME:-}" ]; then
     MONTHLY_FILE="${LOCAL_DIR}/sentimentor-monthly-$(date +%Y-%m).sql.gz"
     cp "${FILEPATH}" "${MONTHLY_FILE}"
     echo "Monthly backup saved: ${MONTHLY_FILE}"
@@ -48,7 +49,7 @@ fi
 if [ -n "${REMOTE_HOST}" ]; then
     SSH="ssh -i ${SSH_KEY} -o StrictHostKeyChecking=accept-new"
     # No --delete: epee01 is the independent copy and must not mirror local deletions.
-    rsync -az -e "${SSH}" "${LOCAL_DIR}/" "${REMOTE_USER}@${REMOTE_HOST}:${REMOTE_DIR}/"
+    rsync -az --exclude 'sentimentor-predeploy-*' --exclude '*.partial' -e "${SSH}" "${LOCAL_DIR}/" "${REMOTE_USER}@${REMOTE_HOST}:${REMOTE_DIR}/"
     echo "Synced to ${REMOTE_HOST}:${REMOTE_DIR}"
     ${SSH} "${REMOTE_USER}@${REMOTE_HOST}" \
         "find '${REMOTE_DIR}' -name 'sentimentor-2*.sql.gz' -mtime +${REMOTE_DAILY_KEEP} -delete"
@@ -58,6 +59,9 @@ else
 fi
 
 find "${LOCAL_DIR}" -name "sentimentor-[0-9][0-9][0-9][0-9]-*.sql.gz" -mtime +"${DAILY_KEEP}" -delete
+find "${LOCAL_DIR}" -name 'sentimentor-predeploy-*.sql.gz' | sort -r | tail -n +11 | while read -r old; do
+    rm -f "${old}"
+done
 echo "Pruned local daily backups older than ${DAILY_KEEP} days"
 
 echo "=== Backup complete: $(date) ==="
