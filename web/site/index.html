@@ -178,7 +178,7 @@
 
     .stat-footnote {
       font-size: 0.72rem;
-      color: #aaa;
+      color: #666;
       margin-top: 0.3rem;
     }
 
@@ -233,7 +233,7 @@
 
     .chart-note {
       font-size: 0.75rem;
-      color: #999;
+      color: #666;
       margin-top: 0.6rem;
       font-style: italic;
     }
@@ -551,6 +551,22 @@
       font-size: 0.8rem;
       color: #aaa;
     }
+
+    .chart-toggle { flex-wrap: wrap; }
+    .panels { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 380px), 1fr)); gap: 1.5rem; }
+    .panel { min-width: 0; }
+    .panel-title { font-size: 0.8rem; font-weight: 600; color: #444; margin-bottom: 0.4rem; }
+    .chart-legend { display: flex; flex-wrap: wrap; gap: 0.4rem 1.1rem; font-size: 0.78rem; color: #555; margin-bottom: 0.9rem; }
+    .chart-legend i { display: inline-block; width: 16px; height: 3px; border-radius: 2px; margin-right: 0.4rem; vertical-align: middle; }
+    .data-table { margin-top: 1.25rem; font-size: 0.82rem; }
+    details summary { cursor: pointer; color: #555; }
+    .table-scroll { overflow-x: auto; }
+    .card-types { display: flex; flex-wrap: wrap; gap: 0.3rem; margin-top: 0.5rem; }
+    .card-types span { font-size: 0.7rem; color: #555; background: #efefec; border-radius: 3px; padding: 0.1rem 0.4rem; }
+    .card .card-quote { margin: 0.5rem 0; }
+    .card details { margin-top: 0.7rem; font-size: 0.8rem; }
+    .change-quote { color: #555; font-size: 0.8rem; max-width: 340px; overflow-wrap: anywhere; }
+    @media (max-width: 600px) { .container { padding: 1rem; } section { padding: 1.1rem; } }
   </style>
 </head>
 <body>
@@ -627,54 +643,43 @@
 
 <div class="container">
 
-  <!-- Summary stats: Sites group -->
   <div class="stats-group">
-    <div class="stats-group-label">Sites</div>
+    <div class="stats-group-label" id="stats-sites-label">Homepages</div>
     <div class="stats" id="stats-sites"></div>
   </div>
 
-  <!-- Summary stats: Reach group -->
   <div class="stats-group" id="stats-reach-group" style="display:none">
-    <div class="stats-group-label">Reach (daily visits to partisan sites)</div>
+    <div class="stats-group-label">Visits to partisan homepages' sites</div>
     <div class="stats" id="stats-reach"></div>
   </div>
 
-  <!-- Time series chart -->
   <section>
-    <h2>Partisan detections over time</h2>
-    <div class="chart-toggle">
-      <button id="toggle-sites" class="active" onclick="switchChart('sites')">Sites</button>
-      <button id="toggle-traffic" onclick="switchChart('traffic')">Traffic %</button>
-      <button id="toggle-daily" style="display:none" onclick="switchChart('daily')">Est. Daily</button>
-      <button id="toggle-cumulative" style="display:none" onclick="switchChart('cumulative')">Est. Reach</button>
-    </div>
-    <div id="daily-legend" style="display:none; font-size:0.8rem; color:#666; margin: 0.4rem 0 0 0.25rem; gap:1.25rem; align-items:center;">
-      <span><span style="display:inline-block;width:12px;height:12px;background:rgba(192,57,43,0.85);border-radius:2px;margin-right:4px;vertical-align:middle"></span>Snapshot day (measured)</span>
-      <span><span style="display:inline-block;width:12px;height:12px;background:rgba(192,57,43,0.30);border-radius:2px;margin-right:4px;vertical-align:middle"></span>Interpolated (estimated)</span>
-      <span><span style="display:inline-block;width:20px;height:2px;background:rgba(150,150,150,0.8);margin-right:4px;vertical-align:middle;position:relative;top:-1px"></span>Total .gov traffic (7-day avg)</span>
-    </div>
-    <div class="chart-wrap">
-      <canvas id="chart"></canvas>
-    </div>
+    <h2>Over time</h2>
+    <div class="chart-toggle" id="chart-toggle"></div>
+    <div class="chart-legend" id="chart-legend"></div>
+    <div class="panels" id="panels"></div>
     <p class="chart-note" id="chart-note"></p>
     <div id="notable-callouts"></div>
+    <details class="data-table">
+      <summary>Show the numbers as a table</summary>
+      <div class="table-scroll"><table class="flips-table" id="data-table"></table></div>
+    </details>
   </section>
 
-  <!-- Partisan cards -->
   <section>
-    <h2>Partisan detections</h2>
+    <h2>Partisan pages</h2>
     <div class="cards-controls">
-      <input type="text" id="search" placeholder="Filter by URL or keyword…">
-      <select id="date-filter"><option value="">All dates</option></select>
-      <select id="category-filter">
-        <option value="">All site types</option>
-        <option value="agency">Agency sites only</option>
-        <option value="congressional">Congressional sites</option>
+      <input type="text" id="search" placeholder="Filter by domain or keyword…" aria-label="Filter by domain or keyword">
+      <select id="date-filter" aria-label="Snapshot"></select>
+      <select id="type-filter" aria-label="Kind of language"></select>
+      <select id="category-filter" aria-label="Site type">
+        <option value="agency">Agency sites</option>
         <option value="archive">Historical archives</option>
+        <option value="">All site types</option>
       </select>
-      <select id="sort-filter">
+      <select id="sort-filter" aria-label="Sort">
         <option value="traffic">Sort: by traffic</option>
-        <option value="newest">Sort: newest first</option>
+        <option value="newest">Sort: most recently seen</option>
       </select>
       <span id="cards-count"></span>
     </div>
@@ -682,206 +687,90 @@
     <button class="load-more" id="load-more" style="display:none">Show more</button>
   </section>
 
-  <!-- Label flips -->
   <section>
-    <h2>Sites that changed classification</h2>
-    <table class="flips-table" id="flips-table">
-      <thead>
-        <tr>
-          <th>URL</th>
-          <th>Change</th>
-          <th>First seen</th>
-          <th>Last seen</th>
-        </tr>
-      </thead>
-      <tbody id="flips-body"></tbody>
-    </table>
+    <h2>Pages that changed</h2>
+    <div class="table-scroll">
+      <table class="flips-table">
+        <thead><tr><th>Page</th><th>Change</th><th>Between</th><th>Quote</th></tr></thead>
+        <tbody id="flips-body"></tbody>
+      </table>
+    </div>
+    <button class="load-more" id="more-changes" style="display:none">Show more</button>
   </section>
 
-  <!-- Methodology -->
   <section>
     <h2>Methodology</h2>
     <div class="methodology">
-      <h3>Site classification</h3>
+      <h3>What is checked</h3>
       <p>
-        Homepages of ~1,300 US federal government (.gov) websites were scraped at multiple points
-        between October 2025 and February 2026 using a Playwright-based scraper to retrieve rendered
-        page content.
+        The homepage of every registered executive-branch .gov domain is loaded in a real browser once a day,
+        and the text a visitor would see is read. Thirteen earlier snapshots cover October 2025 to February 2026.
+        Nothing was collected between February 8 and December 7, 2026, so the charts show two separate
+        periods on the same scale. Congress and the courts are not included in either.
+      </p>
+      <h3>How pages are labelled</h3>
+      <p>
+        A language model (<code id="method-model"></code>, prompt <code id="method-prompt"></code>) reads each page
+        in full, in sections of up to 4,000 characters. A page is <strong>partisan</strong> if any section attacks a party, the
+        previous administration, opponents or the press, or uses campaign-style rhetoric. The model also extracts the
+        exact phrases and their kind. Praise or promotion that stops short of that is not counted as partisan,
+        but it is included in the <em>Kinds of language</em> chart.
       </p>
       <p>
-        Each page's text (up to 4,000 characters) was classified using
-        <strong>Google Gemma 4 31B</strong> (prompt version <code>v2-with-quote</code>).
-        Sites were labeled <strong>partisan</strong> if the text contained explicit partisan language:
-        named party attacks, political blame statements, or campaign-style rhetoric.
-        Factual policy descriptions and neutral government content were labeled <strong>neutral</strong>.
-        Pages that were blocked, empty, or returned errors are labeled <strong>unknown</strong>.
+        Error, login, maintenance and near-empty pages are left out, as are sites that could not be loaded or that
+        block automated visits. Percentages are of the homepages that could be read. The model makes mistakes,
+        mostly on borderline wording, so quotes are shown for checking.
       </p>
       <p>
-        For each partisan classification, the model also extracted a verbatim quote from the page text —
-        the specific phrase that triggered the classification. This quote is displayed alongside each
-        site's classification rationale.
+        Both periods were labelled by the same model with the same prompt, so they can be compared. Figures published
+        here before December 2026 came from a different model, which read only the first 4,000 characters of each page
+        and had a few manual corrections.
+      </p>
+      <h3>Pages and domains</h3>
+      <p>
+        Many domains lead to the same page: <code>treasury.gov</code>, <code>treas.gov</code> and
+        <code>ustreas.gov</code> all open <code>home.treasury.gov</code>. The headline counts each distinct page once.
+        The domain figure counts every address that leads to partisan content. Domains are treated as one page when they land
+        on the same address or show identical text. Landing addresses have been recorded since December 12, 2026;
+        earlier snapshots are matched by identical text only.
       </p>
       <p>
-        Results are categorized into three groups: <strong>agency sites</strong> (executive branch
-        departments and agencies), <strong>congressional sites</strong> (official caucus and
-        leadership pages, which are expected to reflect partisan positions), and
-        <strong>historical archives</strong> (frozen sites from prior administrations).
-        Headline statistics and charts reflect agency sites only. All categories appear in the
-        partisan detections feed above.
+        Two groups are kept out of the totals: archived White House sites from past administrations, which have their own
+        filter above, and <code>voa.gov</code>, whose homepage is news coverage.
+      </p>
+      <h3>Visits</h3>
+      <p>
+        Visit counts come from the <a href="https://analytics.usa.gov/" target="_blank" rel="noopener">Digital Analytics
+        Program (DAP)</a>, run by GSA. A visit is a session, not a person, and covers the whole host, so some visitors
+        never saw the homepage. Visits are counted at the address a domain lands on (<code>home.treasury.gov</code>, not
+        <code>treasury.gov</code>), once per host. Other subdomains are not added. For the 2025–26 snapshots, today's landing addresses are assumed.
       </p>
       <p>
-        <strong>News reporting exclusions:</strong> One .gov domain — <code>voa.gov</code> (Voice of America)
-        — is excluded from partisan counts and visit totals. VOA is a government-funded news broadcaster;
-        its homepage displays rotating news headlines, and partisan framing in those headlines reflects
-        news coverage of political events rather than the agency's own messaging. This is distinct from
-        <code>usagm.gov</code> (USAGM, VOA's parent agency), whose homepage uses its own press releases
-        in partisan language and is correctly included.
+        <strong>The White House is not in DAP.</strong> <code>whitehouse.gov</code> does not report its visits, and neither do
+        many smaller sites, so these figures leave them out and understate the real reach. <span id="method-coverage"></span>
+        DAP takes several days to complete a day's figures, so visits run a few days behind the labels.
       </p>
       <p>
-        <strong>Manual overrides:</strong> Four site-snapshot combinations were manually reclassified
-        as partisan after the model returned a neutral label. In each case, manual review of the scraped
-        page text confirmed explicit partisan content that the model missed: agency branding attributing
-        the agency to a named president (<code>cpsc.gov</code>, <code>eeoc.gov</code>), campaign-style
-        press release headlines (<code>ustr.gov</code>), and a record with an API classification error
-        at a snapshot where every surrounding snapshot was classified partisan with identical content
-        (<code>treasury.gov</code>).
+        <strong>Daily estimate:</strong> a site's visits count for the days between two snapshots only if its
+        homepage was partisan in both. The longest such stretch is the 77 days from November 13, 2025 to January 29, 2026;
+        a page could have changed and changed back in that time. The cumulative total restarts in each period.
+        DAP's <code>(other)</code> bucket is excluded from total .gov traffic because of an
+        <a href="https://github.com/18F/analytics.usa.gov/issues/1621" target="_blank" rel="noopener">unexplained spike</a>
+        in January 2026.
       </p>
-
-      <h3>Traffic data</h3>
+      <h3>Changes</h3>
       <p>
-        Visit counts come from the <a href="https://analytics.usa.gov/" target="_blank" rel="noopener">Digital Analytics Program (DAP)</a>,
-        a GSA-run platform that collects traffic data from participating federal websites.
-        In the DAP, a <strong>"visit" is a session</strong> — a continuous period of interaction that begins
-        when a user opens a page and ends when they close it or go idle for 30 minutes. Visit counts
-        are not pageviews and not unique visitors; one person can generate multiple visits in a day.
-        All traffic figures are reported as <strong>daily visits (sessions)</strong>.
+        A label that flips for a single snapshot and flips back is left out of the table above, because it is more often the model
+        wavering on the same wording than an edit to the page. It still counts in that day's figures.
       </p>
-      <p>
-        Traffic is matched on an <strong>exact apex domain basis only</strong> — we use the visit count
-        for <code>irs.gov</code> directly, and do not aggregate subdomain traffic (e.g.
-        <code>apps.irs.gov</code>). Visitors to those subdomains probably never saw the homepage content we
-        classified; including them would potentially misrepresent the reach of partisan content.
-      </p>
-      <p>
-        Of the 1,336 sites tracked, <strong>898 have no presence in DAP at all</strong> and an additional
-        54 appear only via subdomains. We do not know whether absent sites are low-traffic or simply
-        not enrolled in DAP analytics. These sites are shown as "no data" — not zero — in all traffic figures.
-        Visit counts reflect only the ~360–390 domains with confirmed DAP data per snapshot.
-      </p>
-      <p>
-        <strong>Interpreting the Traffic % chart:</strong> Reach percentage is calculated as partisan site visits
-        divided by (partisan + neutral) site visits for sites with DAP data. Unknown/blocked sites are excluded
-        from this calculation — they have no content and no measurable traffic. This is intentional: the Sites
-        chart shows 3 datasets (partisan, neutral, unknown) while the Traffic % chart shows a single line,
-        because unknown sites have no visit data to plot.
-      </p>
-      <p>
-        <strong>Day-of-week effects:</strong> Government website traffic is heavily weekday-weighted. Three
-        snapshots fall on Sundays (Oct 12, Feb 1, Feb 8) and show lower total visits than weekday snapshots.
-        The Traffic % view normalizes for this — percentages are directly comparable across snapshots
-        regardless of overall traffic volume.
-      </p>
-      <p>
-        The coverage count shown in reach KPI footnotes reflects the exact number of tracked sites with
-        DAP data for the latest snapshot.
-      </p>
-
-      <h3>Estimating cumulative partisan reach</h3>
-      <p>
-        The <strong>Est. Reach</strong> chart shows a running total of estimated daily visits to
-        partisan agency sites across the full observation period (Oct 12, 2025 – Feb 8, 2026).
-      </p>
-      <p>
-        <strong>Method:</strong> For each pair of consecutive snapshots with distinct calendar dates,
-        we identify agency sites that were classified partisan at <em>both</em> the earlier and later
-        snapshot. Every calendar day between those two snapshots is attributed to those sites — visits
-        for each day are looked up in the DAP cache and summed. This is a conservative estimate: a site
-        must be confirmed partisan at both surrounding snapshots to be counted for any day in between.
-        Where a same-day snapshot pair exists (Nov 13 AM/PM, Jan 30/Jan 30 PM, Jan 31 AM), those pairs
-        contribute zero inter-snapshot days and are skipped; the conservative (neutral) side is always
-        used when a site's status is ambiguous at a same-day boundary.
-      </p>
-      <p>
-        <strong>Boundary days:</strong> Oct 12 is included — a site partisan at both Oct 12 and Nov 6
-        is counted from Oct 12 onward. Feb 8 (the final snapshot) is a special case: sites classified
-        partisan at Feb 8 are counted for that single day with no subsequent snapshot required.
-      </p>
-      <p>
-        <strong>The 77-day gap (Nov 13 – Jan 29)</strong> is the longest interval without an intermediate
-        snapshot, shown as a shaded band on the chart. Jan 6, 2026 (one year after the Jan 6 Capitol
-        event) and Jan 20, 2026 (one year after the inauguration) both fall within this window and
-        represent plausible moments of heightened partisan activity on government websites. This estimate
-        neither confirms nor denies activity during this period — it is an extrapolation from the
-        Nov 13 PM and Jan 29 snapshots.
-      </p>
-      <p>
-        Days with no DAP data are silently excluded; the cumulative value carries forward across those
-        gaps on the chart.
-      </p>
-      <p>
-        The <strong>Est. Daily</strong> chart shows the same data broken down by calendar day — the
-        per-day partisan visit count rather than the running total. Dark bars are snapshot days (sites
-        were actually classified on that date); light bars are interpolated days where partisan status
-        is extrapolated from the surrounding snapshots. The same snapshot-bracketing methodology applies:
-        a day is counted only if the site was partisan at both the preceding and following snapshot.
-      </p>
-      <p>
-        The gray line on the Est. Daily chart is the <strong>7-day trailing rolling average</strong> of
-        total named-domain .gov traffic — the current day and the 6 preceding days averaged together,
-        so no future data is incorporated. It provides a stable baseline showing overall government web
-        activity for context. Raw daily totals are available in the tooltip for full transparency.
-      </p>
-      <p>
-        <strong>Why a rolling average?</strong> Raw daily .gov traffic swings approximately 2× between
-        weekdays (~75–85M visits) and weekends (~45–58M visits) due to federal workforce patterns
-        unrelated to partisan content. The 7-day window covers one full weekday/weekend cycle, smoothing
-        this variation to a clean backdrop.
-      </p>
-      <p>
-        <strong>Why named domains only?</strong> The DAP feed includes an <code>(other)</code> aggregate
-        bucket that produced an <a href="https://github.com/18F/analytics.usa.gov/issues/1621" target="_blank" rel="noopener">anomalous spike</a> of ~72M visits/day during Jan 4–13, 2026, with no
-        corresponding increase in any named domain. This is most probably a DAP reporting artifact, not real
-        traffic (USPS, NIH, IRS, SSA, and other named domains show unchanged visit counts across the
-        same period). This bucket is excluded from the baseline line. It does not affect the partisan
-        visit figures, which are computed by looking up specific named domains only.
-      </p>
-      <p>
-        <strong>Key finding:</strong> Total .gov traffic was essentially unchanged on Nov 13, 2025 —
-        the 7-day rolling average moved from ~64.0M to ~64.5M — while partisan site visits dropped
-        ~70% (from ~1.3M to ~442K). Visits impacted by partisan messages fell from approximately 2% 
-        of total tracked .gov traffic before Nov 13 to approximately 0.6% after. The overlay makes 
-        this contrast visible at a glance: the gray line is flat while the bars drop sharply.
-      </p>
-
-      <h3>Caveats and potential biases in the cumulative estimate</h3>
-      <ul style="margin: 0.75rem 0 0.75rem 1.5rem; line-height: 1.8">
-        <li><strong>Continuity assumption</strong> — a site confirmed partisan at two snapshots may have
-          briefly removed or added partisan language in between. The estimate could be either higher or
-          lower than actual exposure; this is not a one-directional bias.</li>
-        <li><strong>77-day gap</strong> — the Nov 13–Jan 29 interval is the longest extrapolation window.
-          The Jan 6 and Jan 20 anniversaries within it are unverified by any intermediate snapshot.</li>
-        <li><strong>Apex-domain only</strong> — subdomain traffic (e.g. <code>apps.irs.gov</code>) is
-          excluded. For agencies with complex subdomain structures, the estimate understates total web presence.</li>
-        <li><strong>DAP coverage gap</strong> — ~898 tracked sites have no DAP data at all. If any carried
-          partisan content, their visits are not counted. The total is a floor, not a ceiling.</li>
-        <li><strong>Visits ≠ unique people</strong> — DAP visits are sessions; one person can generate
-          multiple sessions per day. This counts sessions, not individuals reached.</li>
-        <li><strong>Homepage only</strong> — we classified homepage text. A visitor may have navigated
-          directly to an interior page and never seen the partisan content on the homepage.</li>
-      </ul>
-
-      <h3>Data</h3>
-      <p>
-        Raw data is available for download. This project is independent and not affiliated with
-        any government agency.
-      </p>
+      <p>This project is independent and not affiliated with any government agency.</p>
     </div>
   </section>
 
 </div>
 
 <footer>
-  Data last updated: <span id="last-updated"></span>
+  Data built: <span id="last-updated"></span>
 </footer>
 
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
@@ -1041,746 +930,404 @@
 
 <script>
 const PAGE_SIZE = 24;
-const SNAPSHOT_DATES = new Set([
-  '2025-10-12','2025-11-06','2025-11-13',
-  '2026-01-29','2026-01-30','2026-01-31',
-  '2026-02-01','2026-02-02','2026-02-03','2026-02-04','2026-02-08'
-]);
-let allCards = [];
+const CHANGES_SIZE = 20;
+const INK = '#666', GRID = '#eee', PARTISAN = '#c0392b', CONTEXT = '#8a8a8a';
+const TYPES = [
+  ['praise', 'Praise of officials', '#257de0'],
+  ['slogan', 'Slogans', '#f47230'],
+  ['inflammatory', 'Inflammatory language', '#00b894'],
+  ['presidential_branding', 'Presidential branding', '#f2a600'],
+  ['attack_opponents_or_press', 'Attacks on opponents or press', '#ee7fac'],
+  ['attack_previous_admin', 'Attacks on previous administration', '#008a17'],
+  ['party', 'Party references', '#6a4ce2'],
+];
+const TYPE_LABEL = Object.fromEntries(TYPES.map(([key, label]) => [key, label]));
+const typePct = (s, key) => 100 * (s.types[key] || 0) / s.pages;
+
+const VIEWS = {
+  pages: {
+    button: 'Partisan share', unit: '%',
+    note: 'Share of readable executive-branch homepages with partisan language. A page reached from several domains counts once as a page, and once per domain in the second line.',
+    series: [
+      { label: 'Of distinct pages', color: PARTISAN, width: 2.5, value: s => s.pages_pct, detail: s => `${s.partisan_pages} of ${s.pages}` },
+      { label: 'Of domains', color: CONTEXT, width: 1.5, value: s => s.domains_pct, detail: s => `${s.partisan_domains} of ${s.domains}` },
+    ],
+  },
+  types: {
+    button: 'Kinds of language', unit: '%',
+    note: 'Share of distinct pages with each kind of language. This includes promotional pages that are not counted as partisan. A page can have several kinds.',
+    series: TYPES.map(([key, label, color]) =>
+      ({ label, color, width: 2, value: s => typePct(s, key), detail: s => `${s.types[key] || 0} pages` })),
+  },
+  traffic: {
+    button: 'Share of visits', unit: '%', traffic: true,
+    note: 'Visits to sites whose homepage was partisan, as a share of visits to all tracked sites that report traffic. The White House does not report its visits, so it is not included.',
+    series: [{ label: 'Share of visits', color: PARTISAN, width: 2.5, value: s => s.visits?.reach_pct ?? null,
+               detail: s => `${fmt(s.visits.partisan)} of ${fmt(s.visits.total)} visits` }],
+  },
+  daily: {
+    button: 'Daily visits', bars: true, traffic: true, days: d => d.visits,
+    note: 'Estimated daily visits to sites with a partisan homepage. Dark bars are days with a snapshot; light bars are days between two snapshots that were both partisan. The White House is not included.',
+  },
+  cumulative: {
+    button: 'Total visits', traffic: true, days: d => d.cumulative,
+    note: 'Running total of the daily estimate. It restarts in each period. The White House is not included.',
+  },
+};
+
+let site = null;
+let charts = [];
 let filtered = [];
 let shown = 0;
-let chartInstance = null;
-let chartMode = 'sites';
-let timeSeriesData = null;
-let notableEvents = [];
+let changesShown = 0;
 
 async function init() {
-  const data = await fetch('data.json').then(r => r.json());
-  timeSeriesData = data.time_series;
-  notableEvents = data.notable_events || [];
-
-  renderStats(data.summary);
-  renderChart(data.time_series, 'sites');
-  renderNotableCallouts(notableEvents);
-  renderCards(data.partisan_cards);
-  renderFlips(data.flips);
-
-  // Show Est. Reach toggle only if cumulative data present
-  if (data.time_series.cumulative_partisan_visits?.length > 0) {
-    document.getElementById('toggle-cumulative').style.display = '';
-    document.getElementById('toggle-daily').style.display = '';
-  }
-
-  document.getElementById('last-updated').textContent = data.summary.latest_date;
+  site = await fetch('data.json', { cache: 'no-cache' }).then(r => r.json());
+  const hasTraffic = site.periods.length > 0;
+  document.getElementById('chart-toggle').innerHTML = Object.entries(VIEWS)
+    .filter(([, v]) => hasTraffic || !v.traffic)
+    .map(([key, v]) => `<button data-view="${key}">${v.button}</button>`).join('');
+  document.querySelectorAll('#chart-toggle button').forEach(b =>
+    b.addEventListener('click', () => showView(b.dataset.view)));
+  renderStats();
+  renderEvents();
+  renderTable();
+  setUpCards();
+  showMoreChanges();
+  document.getElementById('more-changes').addEventListener('click', showMoreChanges);
+  renderMethod();
+  showView('pages');
 }
 
-function fmtVisits(n) {
-  if (!n) return '0';
+function fmt(n) {
   if (n >= 1e6) return (n / 1e6).toFixed(1) + 'M';
   if (n >= 1e3) return Math.round(n / 1e3) + 'K';
-  return n.toLocaleString();
+  return Math.round(n).toLocaleString();
 }
 
-function fmtVisitsFull(n) {
-  return '~' + n.toLocaleString();
+function dayLabel(iso) {
+  return new Date(iso + 'T00:00:00').toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
 }
 
-function renderStats(s) {
-  const pct = s.latest_partisan + s.latest_neutral + s.latest_unknown > 0
-    ? ((s.latest_partisan / (s.latest_partisan + s.latest_neutral + s.latest_unknown)) * 100).toFixed(1)
-    : '0';
-
-  // Sites group
-  const siteItems = [
-    { value: s.latest_partisan, label: `Partisan sites (${s.latest_date})`, cls: 'partisan' },
-    { value: pct + '%',         label: 'Of sites with content',              cls: 'partisan' },
-    { value: s.total_sites.toLocaleString(), label: 'Unique sites tracked',  cls: '' },
-    { value: s.snapshots,       label: 'Snapshots taken',                   cls: '' },
-    { value: s.total_records.toLocaleString(), label: 'Total records',       cls: '' },
-  ];
-
-  document.getElementById('stats-sites').innerHTML = siteItems.map(i => `
+function tiles(items) {
+  return items.map(i => `
     <div class="stat">
-      <div class="stat-value ${i.cls}">${i.value}</div>
+      <div class="stat-value ${i.partisan ? 'partisan' : ''}">${i.value}</div>
       <div class="stat-label">${i.label}</div>
-    </div>
-  `).join('');
-
-  // Reach group — only if traffic data present
-  if (s.peak_partisan_visits) {
-    document.getElementById('stats-reach-group').style.display = '';
-    const coverage = s.latest_traffic_coverage || 0;
-    const latestFootnote = `${s.latest_date} · based on ${coverage} sites with DAP data`;
-    const peakFootnote = `${s.peak_partisan_date} · based on ${coverage} sites with DAP data`;
-
-    const reachItems = [
-      {
-        value: fmtVisits(s.peak_partisan_visits),
-        label: 'Peak daily visits',
-        cls: 'partisan',
-        footnote: peakFootnote,
-      },
-      {
-        value: s.peak_partisan_reach_pct + '%',
-        label: 'Of tracked traffic at peak',
-        cls: 'partisan',
-        footnote: s.peak_partisan_date,
-      },
-      {
-        value: fmtVisits(s.latest_partisan_visits),
-        label: 'Current daily visits',
-        cls: 'partisan',
-        footnote: latestFootnote,
-      },
-      {
-        value: s.latest_partisan_reach_pct + '%',
-        label: 'Of tracked traffic now',
-        cls: 'partisan',
-        footnote: s.latest_date,
-      },
-    ];
-
-    // 5th KPI: cumulative estimate — only if field present
-    if (s.total_partisan_visits_estimated) {
-      reachItems.push({
-        value: fmtVisits(s.total_partisan_visits_estimated),
-        label: 'Est. total visits (Oct–Feb)',
-        cls: 'partisan',
-        footnote: 'Oct 12, 2025 – Feb 8, 2026 · partisan at consecutive snapshots · see methodology',
-      });
-    }
-
-    document.getElementById('stats-reach').innerHTML = reachItems.map(i => `
-      <div class="stat">
-        <div class="stat-value ${i.cls}">${i.value}</div>
-        <div class="stat-label">${i.label}</div>
-        <div class="stat-footnote">${i.footnote}</div>
-      </div>
-    `).join('');
-  }
+      <div class="stat-footnote">${i.note}</div>
+    </div>`).join('');
 }
 
-function buildAnnotations(labels, events) {
-  const annotations = {};
-  events.forEach((evt, i) => {
-    const idx = labels.indexOf(evt.chart_position);
-    if (idx === -1) return;
-    annotations['event' + i] = {
-      type: 'line',
-      xMin: idx,
-      xMax: idx,
-      borderColor: '#e6a817',
-      borderWidth: 2,
-      borderDash: [5, 4],
-      label: {
-        display: true,
-        content: '①',
-        position: 'end',
-        yAdjust: -10,
-        backgroundColor: 'transparent',
-        color: '#e6a817',
-        font: { size: 13, weight: '700' },
-        borderWidth: 0,
-        padding: 0,
+function renderStats() {
+  const last = site.snapshots.at(-1);
+  const old = site.snapshots.filter(s => !s.daily).at(-1);
+  document.getElementById('stats-sites-label').textContent = `Homepages, ${last.label}`;
+  document.getElementById('stats-sites').innerHTML = tiles([
+    { value: last.pages_pct.toFixed(1) + '%', label: 'Of pages are partisan', partisan: true,
+      note: `${last.partisan_pages} of ${last.pages} distinct pages` },
+    { value: last.domains_pct.toFixed(1) + '%', label: 'Of domains lead to one', partisan: true,
+      note: `${last.partisan_domains} of ${last.domains} domains` },
+    ...(old ? [{ value: old.pages_pct.toFixed(1) + '%', label: `Of pages on ${old.label}`,
+      note: `${old.partisan_pages} of ${old.pages} distinct pages` }] : []),
+    { value: site.snapshots.length, label: 'Snapshots', note: `since ${site.snapshots[0].label}` },
+  ]);
+
+  const visited = site.snapshots.filter(s => s.visits).at(-1);
+  if (!visited || !site.periods.length) return;
+  document.getElementById('stats-reach-group').style.display = '';
+  document.getElementById('stats-reach').innerHTML = tiles([
+    { value: fmt(visited.visits.partisan), label: 'Visits in a day', partisan: true,
+      note: `${visited.label}, the latest complete day` },
+    { value: visited.visits.reach_pct.toFixed(1) + '%', label: 'Of tracked visits', partisan: true,
+      note: `${visited.visits.hosts} sites report traffic; the White House does not` },
+    ...site.periods.map(p => ({ value: fmt(p.total), label: 'Estimated total visits',
+      note: `${dayLabel(p.from)} – ${dayLabel(p.to)}` })),
+  ]);
+}
+
+// Two snapshots on one day sit at their own times, so the change between them shows.
+function snapshotTime(s) {
+  const hour = s.label.endsWith('AM') ? 6 : s.label.endsWith('PM') ? 18 : 12;
+  return new Date(`${s.date}T${String(hour).padStart(2, '0')}:00:00`).getTime();
+}
+
+const dayTime = iso => new Date(iso + 'T12:00:00').getTime();
+
+// Same split as build_site.py: the 2025-26 snapshots, then daily scraping.
+function panels(view) {
+  if (view.days) {
+    return site.periods.map(p => ({ from: p.from, to: p.to, points: p.days.map(d => ({ t: dayTime(d.date), d })) }));
+  }
+  return [false, true].map(daily => site.snapshots.filter(s => s.daily === daily && (!view.traffic || s.visits)))
+    .filter(list => list.length)
+    .map(list => ({ from: list[0].date, to: list.at(-1).date, points: list.map(s => ({ t: snapshotTime(s), s })) }));
+}
+
+const crosshair = {
+  id: 'crosshair',
+  afterDatasetsDraw(chart) {
+    const active = chart.tooltip?.getActiveElements?.() || [];
+    if (!active.length || chart.config.type === 'bar') return;
+    const { ctx, chartArea } = chart;
+    ctx.save();
+    ctx.strokeStyle = '#bbb';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(active[0].element.x, chartArea.top);
+    ctx.lineTo(active[0].element.x, chartArea.bottom);
+    ctx.stroke();
+    ctx.restore();
+  },
+};
+
+function line(label, color, width, data, dots) {
+  return {
+    label, data, borderColor: color, backgroundColor: color, borderWidth: width, tension: 0, spanGaps: true,
+    pointRadius: dots ? 4 : 0, pointHoverRadius: 5, pointBorderColor: '#fff', pointBorderWidth: dots ? 1.5 : 0, pointHitRadius: 12,
+  };
+}
+
+function datasetsFor(view, panel) {
+  if (!view.days) {
+    return view.series.map(x => line(x.label, x.color, x.width,
+      panel.points.map(p => ({ x: p.t, y: x.value(p.s), s: p.s })), panel.points.length <= 45));
+  }
+  const data = panel.points.map(p => ({ x: p.t, y: view.days(p.d), d: p.d }));
+  if (!view.bars) return [line('Total visits', PARTISAN, 2.5, data, data.length <= 10)];
+  return [{ label: 'Daily visits', data, maxBarThickness: 24, borderRadius: 2, categoryPercentage: 1, barPercentage: 0.85,
+            backgroundColor: panel.points.map(p => p.d.measured ? PARTISAN : 'rgba(192,57,43,0.35)') }];
+}
+
+function tooltipFor(view) {
+  return {
+    padding: 10,
+    usePointStyle: true,
+    callbacks: {
+      title: items => items[0].raw.s ? items[0].raw.s.label : dayLabel(items[0].raw.d.date),
+      labelPointStyle: () => ({ pointStyle: 'line', rotation: 0 }),
+      labelColor: item => {
+        const color = view.bars ? PARTISAN : item.dataset.borderColor;
+        return { borderColor: color, backgroundColor: color, borderWidth: 3 };
       },
+      label: item => {
+        const { s, d, y } = item.raw;
+        if (s) {
+          const x = view.series[item.datasetIndex];
+          return ` ${y.toFixed(1)}%  ${x.label} (${x.detail(s)})`;
+        }
+        return ` ${fmt(y)} visits${view.bars ? (d.measured ? ', snapshot day' : ', estimated') : ' so far'}`;
+      },
+      afterBody: items => {
+        const d = items[0].raw.d;
+        return d ? [`All .gov traffic that day: ${fmt(d.gov_total)} (7-day average ${fmt(d.gov_avg_7d)})`] : [];
+      },
+    },
+  };
+}
+
+function eventLines(panel) {
+  const lines = {};
+  site.events.forEach((e, i) => {
+    const s = site.snapshots[e.snapshot];
+    if (s.date < panel.from || s.date > panel.to) return;
+    const at = dayTime(s.date);
+    lines['event' + i] = {
+      type: 'line', xMin: at, xMax: at, borderColor: '#b07a00', borderWidth: 1,
+      label: { display: true, content: e.label, position: 'start', xAdjust: 92, backgroundColor: 'rgba(255,255,255,0.9)',
+               color: '#7a5500', font: { size: 11, weight: '600' }, padding: 3 },
     };
   });
-  return annotations;
+  return lines;
 }
 
-function renderChart(ts, mode) {
-  const canvas = document.getElementById('chart');
+function showView(name) {
+  const view = VIEWS[name];
+  document.querySelectorAll('#chart-toggle button').forEach(b => {
+    b.classList.toggle('active', b.dataset.view === name);
+    b.setAttribute('aria-pressed', b.dataset.view === name);
+  });
+  document.getElementById('chart-note').textContent = view.note;
+  const series = view.series || [];
+  document.getElementById('chart-legend').innerHTML = series.length < 2 ? '' :
+    series.map(x => `<span><i style="background:${x.color}"></i>${x.label}</span>`).join('');
 
-  // Destroy via our reference, or via Chart.js registry if orphaned
-  if (chartInstance) {
-    chartInstance.destroy();
-    chartInstance = null;
-  }
-  const existing = Chart.getChart(canvas);
-  if (existing) existing.destroy();
+  charts.forEach(c => c.destroy());
+  const list = panels(view);
+  const datasets = list.map(p => datasetsFor(view, p));
+  // Totals restart in each period and differ a lot in size, so they get a scale each.
+  const top = name === 'cumulative' ? undefined :
+    Math.max(...datasets.flat().flatMap(d => d.data.map(p => p.y || 0))) * 1.1;
+  document.getElementById('panels').innerHTML = list.map((p, i) => `
+    <div class="panel">
+      <div class="panel-title">${p.from === p.to ? dayLabel(p.from) : `${dayLabel(p.from)} – ${dayLabel(p.to)}`}</div>
+      <div class="chart-wrap"><canvas id="chart-${i}" role="img" aria-label="${view.button}, ${dayLabel(p.from)} to ${dayLabel(p.to)}"></canvas></div>
+    </div>`).join('');
 
-  const ctx = canvas.getContext('2d');
-
-  const annotations = (mode !== 'cumulative' && mode !== 'daily') ? buildAnnotations(ts.labels, notableEvents) : {};
-
-  if (mode === 'sites') {
-    document.getElementById('chart-note').textContent = '';
-    chartInstance = new Chart(ctx, {
-      type: 'line',
-      data: {
-        labels: ts.labels,
-        datasets: [
-          {
-            label: 'Partisan',
-            data: ts.agency_partisan,
-            borderColor: '#c0392b',
-            backgroundColor: 'rgba(192,57,43,0.08)',
-            borderWidth: 2,
-            pointRadius: 4,
-            tension: 0.3,
-            fill: true,
-          },
-          {
-            label: 'Neutral',
-            data: ts.agency_neutral,
-            borderColor: '#2c7a4b',
-            backgroundColor: 'rgba(44,122,75,0.06)',
-            borderWidth: 2,
-            pointRadius: 4,
-            tension: 0.3,
-            fill: true,
-          },
-          {
-            label: 'Unknown / blocked',
-            data: ts.agency_unknown,
-            borderColor: '#aaa',
-            backgroundColor: 'rgba(170,170,170,0.06)',
-            borderWidth: 1.5,
-            pointRadius: 3,
-            tension: 0.3,
-            borderDash: [4, 3],
-            fill: true,
-          },
-        ],
-      },
-      options: {
-        responsive: true,
-        maintainAspectRatio: false,
-        interaction: { mode: 'index', intersect: false },
-        plugins: {
-          legend: { position: 'top', labels: { font: { size: 12 }, boxWidth: 14 } },
-          tooltip: { padding: 10 },
-          annotation: { annotations },
+  charts = list.map((p, i) => new Chart(document.getElementById(`chart-${i}`), {
+    type: view.bars ? 'bar' : 'line',
+    data: { datasets: datasets[i] },
+    plugins: [crosshair],
+    options: {
+      responsive: true,
+      maintainAspectRatio: false,
+      animation: false,
+      interaction: { mode: 'index', intersect: false },
+      plugins: { legend: { display: false }, tooltip: tooltipFor(view), annotation: { annotations: eventLines(p) } },
+      scales: {
+        y: {
+          beginAtZero: true,
+          suggestedMax: top,
+          border: { display: false },
+          grid: { color: GRID },
+          ticks: { color: INK, font: { size: 11 }, maxTicksLimit: 6, callback: v => view.unit ? `${+v.toFixed(1)}%` : fmt(v) },
         },
-        scales: {
-          y: {
-            beginAtZero: true,
-            title: { display: true, text: 'Sites', font: { size: 11 }, color: '#888' },
-            grid: { color: '#f0f0f0' },
-            ticks: { font: { size: 11 } },
-          },
-          x: {
-            grid: { display: false },
-            ticks: { font: { size: 11 } },
-          },
+        x: {
+          type: 'time',
+          min: dayTime(p.from) - 864e5,
+          max: dayTime(p.to) + 864e5,
+          offset: false,
+          time: { minUnit: 'day', tooltipFormat: 'PP', displayFormats: { day: 'MMM d', week: 'MMM d', month: 'MMM yyyy' } },
+          grid: { display: false },
+          ticks: { color: INK, font: { size: 11 }, maxRotation: 0, autoSkipPadding: 16 },
         },
       },
-    });
-  } else if (mode === 'traffic') {
-    // Traffic % view
-    document.getElementById('chart-note').textContent =
-      'Unknown/blocked sites are excluded from visit data — they returned no content and have no measurable traffic.';
-    chartInstance = new Chart(ctx, {
-      type: 'line',
-      data: {
-        labels: ts.labels,
-        datasets: [
-          {
-            label: 'Partisan reach %',
-            data: ts.agency_partisan_reach_pct,
-            borderColor: '#c0392b',
-            backgroundColor: 'rgba(192,57,43,0.1)',
-            borderWidth: 2.5,
-            pointRadius: 5,
-            tension: 0.3,
-            fill: true,
-          },
-        ],
-      },
-      options: {
-        responsive: true,
-        maintainAspectRatio: false,
-        interaction: { mode: 'index', intersect: false },
-        plugins: {
-          legend: { position: 'top', labels: { font: { size: 12 }, boxWidth: 14 } },
-          tooltip: {
-            padding: 10,
-            callbacks: {
-              label: ctx => ` ${ctx.parsed.y}% of tracked traffic`,
-            },
-          },
-          annotation: { annotations },
-        },
-        scales: {
-          y: {
-            min: 0,
-            max: 10,
-            title: { display: true, text: '% of tracked traffic', font: { size: 11 }, color: '#888' },
-            grid: { color: '#f0f0f0' },
-            ticks: {
-              font: { size: 11 },
-              callback: v => v + '%',
-            },
-          },
-          x: {
-            grid: { display: false },
-            ticks: { font: { size: 11 } },
-          },
-        },
-      },
-    });
-  } else if (mode === 'daily') {
-    const govPoints = (ts.daily_gov_totals || []).map(e => ({ x: e.date, y: e.rolling_avg_7d }));
-
-    const hasGov = govPoints.length > 0;
-    document.getElementById('chart-note').textContent = hasGov
-      ? 'Estimated daily visits to partisan agency sites. Dark bars = snapshot days (sites classified on that date). Light bars = interpolated (partisan status extrapolated from surrounding snapshots). Gray line = 7-day rolling average of total tracked .gov traffic (named domains only). Partisan visits peaked at ~8% of total .gov traffic before Nov 13, dropped to ~3% at the Nov 13 rollback, then rebounded to 4–7% in Jan–Feb. Shaded region: no snapshot data available for Nov 13, 2025 – Jan 29, 2026.'
-      : 'Estimated daily visits to partisan agency sites. Dark bars = snapshot days (sites classified on that date). Light bars = interpolated (partisan status extrapolated from surrounding snapshots). Shaded region: no snapshot data available for Nov 13, 2025 – Jan 29, 2026.';
-
-    const points = ts.cumulative_partisan_visits.map(e => ({ x: e.date, y: e.daily }));
-
-    const bgColors = points.map(p =>
-      SNAPSHOT_DATES.has(p.x) ? 'rgba(192,57,43,0.85)' : 'rgba(192,57,43,0.30)'
-    );
-    const borderColors = points.map(p =>
-      SNAPSHOT_DATES.has(p.x) ? 'rgba(150,40,30,0.9)' : 'rgba(150,40,30,0.35)'
-    );
-
-    const datasets = [
-      {
-        type: 'bar',
-        label: 'Est. daily partisan visits',
-        data: points,
-        backgroundColor: bgColors,
-        borderColor: borderColors,
-        borderWidth: 1,
-        barPercentage: 0.9,
-        categoryPercentage: 1.0,
-        order: 0,
-      },
-    ];
-    if (hasGov) {
-      datasets.push({
-        type: 'line',
-        label: 'Total .gov traffic (7-day avg)',
-        data: govPoints,
-        borderColor: 'rgba(150,150,150,0.6)',
-        borderWidth: 2,
-        pointRadius: 0,
-        tension: 0.3,
-        fill: false,
-        yAxisID: 'y2',
-        order: 1,
-      });
-    }
-
-    chartInstance = new Chart(ctx, {
-      type: 'bar',
-      data: { datasets },
-      options: {
-        responsive: true,
-        maintainAspectRatio: false,
-        interaction: { mode: 'index', intersect: false },
-        plugins: {
-          legend: { display: false },
-          tooltip: {
-            callbacks: {
-              label: ctx => {
-                if (ctx.dataset.type === 'line') return null;
-                const dateStr = ctx.raw?.x || '';
-                const isSnap = SNAPSHOT_DATES.has(dateStr);
-                const isRollback = dateStr === '2025-11-13';
-                const tag = isSnap
-                  ? (isRollback ? 'snapshot day · shutdown rollback' : 'snapshot day')
-                  : 'estimated';
-                return ` ${fmtVisitsFull(ctx.parsed.y)} partisan visits · ${tag}`;
-              },
-              afterBody: ctx => {
-                const dateStr = ctx[0]?.raw?.x || '';
-                const entry = (timeSeriesData.daily_gov_totals || []).find(e => e.date === dateStr);
-                if (!entry) return [];
-                return [
-                  `  Total .gov traffic (today): ~${fmtVisits(entry.total)}`,
-                  `  Total .gov traffic (7d avg): ~${fmtVisits(entry.rolling_avg_7d)}`,
-                ];
-              },
-            },
-          },
-          annotation: { annotations: buildCumulativeAnnotations() },
-        },
-        scales: {
-          y: {
-            title: { display: true, text: 'Est. daily visits', font: { size: 11 }, color: '#888' },
-            grid: { color: '#f0f0f0' },
-            ticks: {
-              font: { size: 11 },
-              callback: v => {
-                if (v >= 1e6) return (v % 1e6 === 0 ? (v / 1e6) + 'M' : (v / 1e6).toFixed(1) + 'M');
-                if (v >= 1e3) return Math.round(v / 1e3) + 'K';
-                return v;
-              },
-            },
-          },
-          x: {
-            type: 'time',
-            min: '2025-10-11',
-            max: '2026-02-09',
-            offset: false,
-            time: { unit: 'month', displayFormats: { month: 'MMM yyyy' } },
-            grid: { display: false },
-            ticks: { font: { size: 11 } },
-          },
-          y2: {
-            position: 'right',
-            display: false,
-            grid: { display: false },
-          },
-        },
-      },
-    });
-  } else if (mode === 'cumulative') {
-    document.getElementById('chart-note').textContent =
-      'Running total of estimated daily visits to partisan agency sites. Shaded region: no snapshot data available for Nov 13, 2025 – Jan 29, 2026 — visits extrapolated from surrounding snapshots. Dashed lines mark notable dates within the gap. Sites with no DAP data excluded.';
-
-    const points = ts.cumulative_partisan_visits.map(e => ({ x: e.date, y: e.cumulative }));
-
-    chartInstance = new Chart(ctx, {
-      type: 'line',
-      data: {
-        datasets: [{
-          label: 'Cumulative partisan visits (est.)',
-          data: points,
-          borderColor: '#c0392b',
-          backgroundColor: 'rgba(192,57,43,0.10)',
-          borderWidth: 2,
-          pointRadius: 0,
-          tension: 0.2,
-          fill: true,
-        }],
-      },
-      options: {
-        responsive: true,
-        maintainAspectRatio: false,
-        interaction: { mode: 'index', intersect: false },
-        plugins: {
-          legend: { display: false },
-          tooltip: {
-            callbacks: {
-              label: ctx => ` ${fmtVisits(ctx.parsed.y)} cumulative visits`,
-            },
-          },
-          annotation: { annotations: buildCumulativeAnnotations() },
-        },
-        scales: {
-          y: {
-            title: { display: true, text: 'Cumulative estimated visits', font: { size: 11 }, color: '#888' },
-            grid: { color: '#f0f0f0' },
-            ticks: {
-              font: { size: 11 },
-              callback: v => {
-                if (v >= 1e6) return (v % 1e6 === 0 ? (v / 1e6) + 'M' : (v / 1e6).toFixed(1) + 'M');
-                if (v >= 1e3) return Math.round(v / 1e3) + 'K';
-                return v;
-              },
-            },
-          },
-          x: {
-            type: 'time',
-            min: '2025-10-12',
-            max: '2026-02-08',
-            time: {
-              unit: 'month',
-              displayFormats: { month: 'MMM yyyy' },
-            },
-            grid: { display: false },
-            ticks: { font: { size: 11 } },
-          },
-        },
-      },
-    });
-  }
+    },
+  }));
 }
 
-function buildCumulativeAnnotations() {
-  return {
-    // 77-day gap shaded band (no snapshot Nov 13 – Jan 29)
-    gapBand: {
-      type: 'box',
-      xMin: '2025-11-13',
-      xMax: '2026-01-29',
-      backgroundColor: 'rgba(0,0,0,0.04)',
-      borderWidth: 0,
-      label: { display: false },
-    },
-    // Shutdown rollback line
-    shutdown: {
-      type: 'line',
-      xMin: '2025-11-13',
-      xMax: '2025-11-13',
-      borderColor: '#e6a817',
-      borderWidth: 2,
-      borderDash: [5, 4],
-      label: {
-        display: true,
-        content: '①',
-        position: 'end',
-        yAdjust: -10,
-        backgroundColor: 'transparent',
-        color: '#e6a817',
-        font: { size: 13, weight: '700' },
-        borderWidth: 0,
-        padding: 0,
-      },
-    },
-    // Jan 6 anniversary — line only, label as separate label annotation
-    jan6: {
-      type: 'line',
-      xMin: '2026-01-06',
-      xMax: '2026-01-06',
-      borderColor: '#bbb',
-      borderWidth: 1,
-      borderDash: [3, 3],
-      label: { display: false },
-    },
-    jan6Label: {
-      type: 'label',
-      xValue: '2026-01-06',
-      yValue: 'max',
-      xAdjust: 4,
-      yAdjust: 14,
-      content: 'Jan 6 anniversary',
-      backgroundColor: 'rgba(255,255,255,0.85)',
-      color: '#888',
-      font: { size: 9 },
-      borderWidth: 0,
-      padding: 2,
-      textAlign: 'left',
-      position: 'start',
-    },
-    // Jan 20 inauguration anniversary — line only, label as separate label annotation
-    jan20: {
-      type: 'line',
-      xMin: '2026-01-20',
-      xMax: '2026-01-20',
-      borderColor: '#bbb',
-      borderWidth: 1,
-      borderDash: [3, 3],
-      label: { display: false },
-    },
-    jan20Label: {
-      type: 'label',
-      xValue: '2026-01-20',
-      yValue: 'max',
-      xAdjust: 4,
-      yAdjust: 32,
-      content: 'Inauguration anniversary',
-      backgroundColor: 'rgba(255,255,255,0.85)',
-      color: '#888',
-      font: { size: 9 },
-      borderWidth: 0,
-      padding: 2,
-      textAlign: 'left',
-      position: 'start',
-    },
-  };
-}
-
-function switchChart(mode) {
-  chartMode = mode;
-  document.getElementById('toggle-sites').classList.toggle('active', mode === 'sites');
-  document.getElementById('toggle-traffic').classList.toggle('active', mode === 'traffic');
-  document.getElementById('toggle-daily').classList.toggle('active', mode === 'daily');
-  document.getElementById('toggle-cumulative').classList.toggle('active', mode === 'cumulative');
-  document.getElementById('daily-legend').style.display = mode === 'daily' ? 'flex' : 'none';
-
-  if (mode === 'traffic' && !timeSeriesData.agency_partisan_reach_pct) return;
-  if (mode === 'daily' && !timeSeriesData.cumulative_partisan_visits?.length) return;
-  if (mode === 'cumulative' && !timeSeriesData.cumulative_partisan_visits?.length) return;
-  renderChart(timeSeriesData, mode);
-}
-
-function renderNotableCallouts(events) {
-  const container = document.getElementById('notable-callouts');
-  if (!events || !events.length) return;
-  container.innerHTML = events.map((evt, i) => {
-    const marker = ['①','②','③'][i] || (i+1);
-    return `
+function renderEvents() {
+  document.getElementById('notable-callouts').innerHTML = site.events.map(e => `
     <div class="notable-callout">
-      <strong>${marker} ${escHtml(evt.label)}</strong>
-      ${escHtml(evt.callout)}
-      <a href="#cards" onclick="preFilterCards('${escHtml(evt.filter_date)}')" style="margin-left:0.5rem">
-        View affected sites →
-      </a>
-    </div>`;
-  }).join('');
+      <strong>${escHtml(e.label)}</strong>
+      ${e.stopped} domains stopped showing partisan content between the
+      ${escHtml(site.snapshots[e.snapshot - 1].label)} and ${escHtml(site.snapshots[e.snapshot].label)} snapshots${e.started ? `, and ${e.started} started` : ''}.
+      <a href="#search" data-snapshot="${e.snapshot - 1}">See the pages before the change →</a>
+    </div>`).join('');
+  document.querySelectorAll('#notable-callouts a').forEach(a => a.addEventListener('click', () => {
+    document.getElementById('date-filter').value = a.dataset.snapshot;
+    applyFilters();
+  }));
 }
 
-function preFilterCards(dateLabel) {
-  // Find the raw date key that matches this label
-  const card = allCards.find(c => {
-    const snap = c.date;
-    // snap is like "2025-11-13-am", label is "Nov 13, 2025 AM"
-    // The date filter uses the raw snap key as option value
-    return snap === dateLabel || formatSnapLabel(snap) === dateLabel;
-  });
-  if (!card) return;
-
-  // Set date filter to the raw snap key
-  const sel = document.getElementById('date-filter');
-  sel.value = card.date;
-  // Also reset category to all so partisan cards from all categories show
-  document.getElementById('category-filter').value = '';
-  applyFilters();
+function renderTable() {
+  const head = ['Snapshot', 'Partisan pages', 'Pages', '%', 'Partisan domains', 'Domains', '%', 'Visits', '% of visits',
+                ...TYPES.map(t => t[1])];
+  document.getElementById('data-table').innerHTML =
+    `<thead><tr>${head.map(h => `<th>${h}</th>`).join('')}</tr></thead><tbody>` +
+    [...site.snapshots].reverse().map(s => `<tr>${[
+      s.label, s.partisan_pages, s.pages, s.pages_pct.toFixed(1), s.partisan_domains, s.domains, s.domains_pct.toFixed(1),
+      s.visits ? s.visits.partisan.toLocaleString() : '–', s.visits ? s.visits.reach_pct.toFixed(1) : '–',
+      ...TYPES.map(t => s.types[t[0]] || 0),
+    ].map(v => `<td>${v}</td>`).join('')}</tr>`).join('') + '</tbody>';
 }
 
-// Maps a raw snapshot key like "2025-11-13-am" to its display label
-// by scanning the date filter options
-function formatSnapLabel(snapKey) {
-  const sel = document.getElementById('date-filter');
-  for (const opt of sel.options) {
-    if (opt.value === snapKey) return opt.text;
-  }
-  return snapKey;
+function options(list) {
+  return list.map(([value, label]) => `<option value="${value}">${escHtml(label)}</option>`).join('');
 }
 
-function renderCards(cards) {
-  allCards = cards;
-
-  // Populate date filter using raw snap key as value, display label as text
-  const sel = document.getElementById('date-filter');
-  const seenDates = new Set();
-  cards.forEach(c => {
-    if (!seenDates.has(c.date)) {
-      seenDates.add(c.date);
-    }
-  });
-  // Sort descending
-  [...seenDates].sort().reverse().forEach(d => {
-    const opt = document.createElement('option');
-    opt.value = d;
-    opt.textContent = snapLabel(d);
-    sel.appendChild(opt);
-  });
-
-  sel.addEventListener('change', applyFilters);
+function setUpCards() {
+  const last = site.snapshots.length - 1;
+  const dates = site.snapshots.map((s, i) => [i, i === last ? `Latest (${s.label})` : s.label]).reverse();
+  document.getElementById('date-filter').innerHTML = options([dates[0], ['', 'Any snapshot'], ...dates.slice(1)]);
+  document.getElementById('type-filter').innerHTML = options([['', 'All kinds of language'], ...TYPES]);
   document.getElementById('search').addEventListener('input', applyFilters);
-  document.getElementById('category-filter').addEventListener('change', applyFilters);
-  document.getElementById('sort-filter').addEventListener('change', applyFilters);
+  for (const id of ['date-filter', 'type-filter', 'category-filter', 'sort-filter']) {
+    document.getElementById(id).addEventListener('change', applyFilters);
+  }
   document.getElementById('load-more').addEventListener('click', showMore);
-
-  document.getElementById('category-filter').value = 'agency';
   applyFilters();
-}
-
-// Convert raw snap key to human label (matches SNAPSHOT_LABELS in build_site.py)
-function snapLabel(key) {
-  const map = {
-    '2025-10-12':    'Oct 12, 2025',
-    '2025-11-06':    'Nov 6, 2025',
-    '2025-11-13-am': 'Nov 13, 2025 AM',
-    '2025-11-13-pm': 'Nov 13, 2025 PM',
-    '2026-01-29':    'Jan 29, 2026',
-    '2026-01-30':    'Jan 30, 2026',
-    '2026-01-30-pm': 'Jan 30, 2026 PM',
-    '2026-01-31-am': 'Jan 31, 2026 AM',
-    '2026-02-01':    'Feb 1, 2026',
-    '2026-02-02':    'Feb 2, 2026',
-    '2026-02-03':    'Feb 3, 2026',
-    '2026-02-04':    'Feb 4, 2026',
-    '2026-02-08':    'Feb 8, 2026',
-  };
-  return map[key] || key;
 }
 
 function applyFilters() {
-  const query    = document.getElementById('search').value.toLowerCase();
-  const date     = document.getElementById('date-filter').value;
+  const query = document.getElementById('search').value.trim().toLowerCase();
+  const date = document.getElementById('date-filter').value;
+  const type = document.getElementById('type-filter').value;
   const category = document.getElementById('category-filter').value;
-  const sortMode = document.getElementById('sort-filter').value;
+  const sort = document.getElementById('sort-filter').value;
 
-  let f = allCards.filter(c => {
-    const matchDate     = !date     || c.date === date;
-    const matchCategory = !category || c.category === category;
-    const matchText     = !query    ||
-      c.url.toLowerCase().includes(query) ||
-      (c.rationale || '').toLowerCase().includes(query);
-    return matchDate && matchCategory && matchText;
-  });
+  filtered = site.pages.filter(p => !category || p.category === category).map(p => {
+    const inDomain = [p.domain, ...p.also].some(d => d.includes(query));
+    const quotes = p.quotes.filter(q =>
+      (date === '' || q.seen.includes(+date)) && (!type || q.types.includes(type)) &&
+      (inDomain || (q.quote + ' ' + q.rationale).toLowerCase().includes(query)))
+      .sort((a, b) => b.seen.at(-1) - a.seen.at(-1));
+    return { ...p, quotes, all: p.quotes.flatMap(q => q.seen) };
+  }).filter(p => p.quotes.length);
 
-  if (sortMode === 'traffic') {
-    if (date) {
-      // Within a specific date: sort by visits for that snapshot, no-data to bottom
-      f.sort((a, b) => (b.visits || 0) - (a.visits || 0));
-    } else {
-      // No date filter: sort by highest visit count across all snapshots, no-data to bottom
-      // Build max-visits-per-url map
-      const maxVisits = {};
-      allCards.forEach(c => {
-        if (c.visits) maxVisits[c.url] = Math.max(maxVisits[c.url] || 0, c.visits);
-      });
-      f.sort((a, b) => (maxVisits[b.url] || 0) - (maxVisits[a.url] || 0));
-    }
-  } else {
-    // Newest first
-    f.sort((a, b) => b.date.localeCompare(a.date));
-  }
-
-  filtered = f;
+  const latest = p => p.quotes[0].seen.at(-1);
+  filtered.sort((a, b) => sort === 'traffic'
+    ? (b.visits || 0) - (a.visits || 0) || latest(b) - latest(a) || a.domain.localeCompare(b.domain)
+    : latest(b) - latest(a) || a.domain.localeCompare(b.domain));
   shown = 0;
   document.getElementById('cards').innerHTML = '';
   showMore();
-  document.getElementById('cards-count').textContent =
-    `${filtered.length} record${filtered.length !== 1 ? 's' : ''}`;
+  document.getElementById('cards-count').textContent = `${filtered.length} page${filtered.length === 1 ? '' : 's'}`;
+}
+
+function seenText(p) {
+  const first = Math.min(...p.all), last = Math.max(...p.all), n = new Set(p.all).size;
+  const label = i => site.snapshots[i].label;
+  return first === last ? `Partisan on ${label(first)}` :
+    `Partisan in ${n} snapshots, ${label(first)} – ${label(last)}`;
+}
+
+function quoteHtml(q) {
+  return `${q.quote ? `<div class="card-quote">${escHtml(q.quote)}</div>` : ''}
+    <div class="card-rationale">${escHtml(q.rationale)}</div>
+    <div class="card-types">${q.types.map(t => `<span>${escHtml(TYPE_LABEL[t] || t)}</span>`).join('')}</div>`;
 }
 
 function showMore() {
   const batch = filtered.slice(shown, shown + PAGE_SIZE);
-  const container = document.getElementById('cards');
-  batch.forEach(c => {
-    const div = document.createElement('div');
-    div.className = 'card';
-    const categoryLabel = { congressional: 'Congressional', archive: 'Archive' }[c.category] || '';
-    const categoryBadge = categoryLabel
-      ? `<span class="badge" style="background:#f0f0f0;color:#666;margin-left:0.4rem">${categoryLabel}</span>`
-      : '';
-    const quoteHtml = c.partisan_quote
-      ? `<div class="card-quote">${escHtml(c.partisan_quote)}</div>`
-      : '';
-    const visitsHtml = c.visits
-      ? `<div class="card-visits">${fmtVisitsFull(c.visits)} daily visits</div>`
-      : '';
-    div.innerHTML = `
-      <div class="card-url">
-        <a href="${c.url}" target="_blank" rel="noopener">${c.url}</a>${categoryBadge}
-      </div>
-      <div class="card-meta">${snapLabel(c.date)}</div>
-      ${visitsHtml}
-      <div class="card-rationale">${escHtml(c.rationale)}</div>
-      ${quoteHtml}
-    `;
-    container.appendChild(div);
-  });
+  document.getElementById('cards').insertAdjacentHTML('beforeend', batch.map(p => {
+    const rest = p.quotes.slice(1);
+    return `<div class="card">
+      <div class="card-url"><a href="https://${escHtml(p.domain)}" target="_blank" rel="noopener">${escHtml(p.domain)}</a></div>
+      ${p.also.length ? `<div class="card-meta">Also at ${p.also.slice(0, 4).map(escHtml).join(', ')}${p.also.length > 4 ? ` and ${p.also.length - 4} more` : ''}</div>` : ''}
+      <div class="card-meta">${escHtml(seenText(p))}</div>
+      ${p.visits ? `<div class="card-visits">~${p.visits.toLocaleString()} visits a day</div>` : ''}
+      ${quoteHtml(p.quotes[0])}
+      ${rest.length ? `<details><summary>${rest.length} other quote${rest.length === 1 ? '' : 's'}</summary>${rest.map(q =>
+        `<div class="card-meta">${escHtml(site.snapshots[q.seen.at(-1)].label)}</div>${quoteHtml(q)}`).join('')}</details>` : ''}
+    </div>`;
+  }).join(''));
   shown += batch.length;
-  document.getElementById('load-more').style.display =
-    shown < filtered.length ? 'block' : 'none';
+  document.getElementById('load-more').style.display = shown < filtered.length ? 'block' : 'none';
 }
 
-function renderFlips(flips) {
-  const tbody = document.getElementById('flips-body');
-  if (!flips.length) {
-    tbody.innerHTML = '<tr><td colspan="4" style="color:#888;padding:1rem">No label changes detected yet.</td></tr>';
-    return;
-  }
-  tbody.innerHTML = flips.map(f => `
+function showMoreChanges() {
+  const badge = partisan => `<span class="badge ${partisan ? 'partisan' : 'neutral'}">${partisan ? 'Partisan' : 'Not partisan'}</span>`;
+  const batch = site.changes.slice(changesShown, changesShown + CHANGES_SIZE);
+  document.getElementById('flips-body').insertAdjacentHTML('beforeend', batch.map(c => `
     <tr>
-      <td><a href="${f.url}" target="_blank" rel="noopener">${f.url}</a></td>
-      <td>
-        <span class="badge ${f.from_label}">${f.from_label}</span>
-        <span class="arrow">→</span>
-        <span class="badge ${f.to_label}">${f.to_label}</span>
-      </td>
-      <td>${f.from_date}</td>
-      <td>${f.to_date}</td>
-    </tr>
-  `).join('');
+      <td><a href="https://${escHtml(c.domain)}" target="_blank" rel="noopener">${escHtml(c.domain)}</a></td>
+      <td>${badge(!c.partisan)}<span class="arrow">→</span>${badge(c.partisan)}</td>
+      <td>${escHtml(site.snapshots[c.before].label)} and ${escHtml(site.snapshots[c.after].label)}</td>
+      <td class="change-quote">${escHtml(c.quote)}</td>
+    </tr>`).join('') || '<tr><td colspan="4">No changes yet.</td></tr>');
+  changesShown += batch.length;
+  document.getElementById('more-changes').style.display = changesShown < site.changes.length ? 'block' : 'none';
+}
+
+function renderMethod() {
+  document.getElementById('method-model').textContent = site.model;
+  document.getElementById('method-prompt').textContent = site.prompt_version;
+  const visited = site.snapshots.filter(s => s.visits).at(-1);
+  if (visited) {
+    document.getElementById('method-coverage').textContent =
+      `On ${visited.label}, ${visited.visits.hosts} of the tracked sites had traffic data.`;
+  }
+  document.getElementById('last-updated').textContent = new Date(site.built_at).toLocaleString('en-US', { dateStyle: 'medium', timeStyle: 'short' });
 }
 
 function escHtml(s) {
-  if (!s) return '';
-  return s.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+  return String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 }
 
-init();
+init().catch(e => {
+  console.error(e);
+  if (!site) document.getElementById('stats-sites-label').textContent = 'No results yet. They appear after the first completed cycle.';
+});
 </script>
 
 </body>

@@ -7,7 +7,6 @@ import argparse
 import os
 import re
 import sys
-from collections import defaultdict
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -19,6 +18,7 @@ import requests
 from dotenv import load_dotenv
 
 from notify import Priority, notify
+from pages import main_domain, page_groups
 
 ALERT_FAILED_PCT = float(os.environ.get("ALERT_FAILED_PCT", 40))
 ALERT_NEW_FAILURES = int(os.environ.get("ALERT_NEW_FAILURES", 25))
@@ -120,31 +120,7 @@ class Changes:
 
 
 def group_pages(rows: list[Row]) -> list[list[Row]]:
-    """Rows for one page: they share a landing address or identical text, directly or through another row."""
-    parent = list(range(len(rows)))
-
-    def root(i: int) -> int:
-        while parent[i] != i:
-            i = parent[i]
-        return i
-
-    first: dict[tuple[str, str], int] = {}
-    for i, r in enumerate(rows):
-        for key in (("addr", r["addr"]), ("text", r["text_hash"])):
-            parent[root(i)] = root(first.setdefault(key, i))
-    groups: defaultdict[int, list[Row]] = defaultdict(list)
-    for i, r in enumerate(rows):
-        groups[root(i)].append(r)
-    return list(groups.values())
-
-
-def main_domain(page: list[Row]) -> str:
-    """The domain most of the page's addresses land on (treasury.gov for home.treasury.gov), else the shortest."""
-    hosts = [re.split(r"[/:?]", r["addr"])[0] for r in page]
-
-    def landings(domain: str) -> int:
-        return sum(("." + h).endswith("." + domain) for h in hosts)
-    return min((r["domain"] for r in page), key=lambda d: (-landings(d), len(d), d))
+    return [[rows[i] for i in g] for g in page_groups([(r["addr"], r["text_hash"]) for r in rows])]
 
 
 def contains(text: str | None, quote: str | None) -> bool:
@@ -158,7 +134,7 @@ def find_changes(rows: list[Row]) -> Changes:
     for page in group_pages(rows):
         known = [r for r in page if r["prev_partisan"] is not None]
         now, before = any(r["partisan"] for r in page), any(r["prev_partisan"] for r in known)
-        name = main_domain(page)
+        name = main_domain([(r["domain"], r["addr"]) for r in page])
 
         def change(quote: str | None, borderline: bool) -> Change:
             return Change(name, len(page) - 1, quote or "", borderline)

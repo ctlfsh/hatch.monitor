@@ -62,6 +62,12 @@ def report_cycle(*flags: str) -> bool:
     return run_step("cycle_report", [sys.executable, "tools/cycle_report.py", *flags])
 
 
+def update_site() -> None:
+    """Missing traffic only leaves visits a day older, so the site is rebuilt either way."""
+    run_step("fetch_traffic", [sys.executable, "tools/fetch_traffic.py"])
+    run_step("build_site", [sys.executable, "tools/build_site.py"])
+
+
 def daily_run() -> None:
     ok = run_step("refresh_views", [sys.executable, "tools/refresh_views.py"])
     if unreported_cycle() is not None:
@@ -157,7 +163,9 @@ class CycleMonitor:
             return
         if self.idle_checks >= 2 and self.report_failures.get(cycle, 0) < 3:
             log("Cycle finished; reporting")
-            if not (run_step("refresh_views", [sys.executable, "tools/refresh_views.py"]) and report_cycle()):
+            if run_step("refresh_views", [sys.executable, "tools/refresh_views.py"]) and report_cycle():
+                update_site()
+            else:
                 self.report_failures[cycle] = self.report_failures.get(cycle, 0) + 1
 
 

@@ -135,6 +135,7 @@ services:
       HOME: /tmp
     volumes:
       - ./tools:/app/tools
+      - ./web/site:/app/web/site
       - ./db:/app/db:ro
     working_dir: /app
 
@@ -177,6 +178,7 @@ services:
       ALERT_WEBHOOK_URL: ${ALERT_WEBHOOK_URL:-}
       HEALTHCHECK_PING_URL: ${HEALTHCHECK_PING_URL:-}
       STALL_MINUTES: ${STALL_MINUTES:-45}
+      DAP_API_KEY: ${DAP_API_KEY:-}
       # only to tell whether the model server answers when sentiment stalls
       LLM_BASE_URL: ${LLM_BASE_URL:-}
       ALERT_FAILED_PCT: ${ALERT_FAILED_PCT:-40}
@@ -189,6 +191,7 @@ services:
       HOME: /tmp
     volumes:
       - ./tools:/app/tools
+      - ./web/site:/app/web/site
     working_dir: /app
     command: python tools/scheduler.py
     logging:

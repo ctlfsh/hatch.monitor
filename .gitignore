@@ -1,4 +1,5 @@
 .env
+web/site/data.json
 coordinator/keys.json
 *.jsonl
 __pycache__/

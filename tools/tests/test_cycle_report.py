@@ -3,7 +3,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from cycle_report import SHUTDOWN, CycleStatus, Row, changes_message, find_changes, group_pages, main_domain, summary_message  # noqa: E402
+from cycle_report import SHUTDOWN, CycleStatus, Row, changes_message, find_changes, group_pages, summary_message  # noqa: E402
+from pages import main_domain  # noqa: E402
 
 
 def row(domain: str, partisan: bool, prev: bool | None, *, addr: str = "", text: str = "", prev_text: str = "old",
@@ -24,8 +25,7 @@ def test_groups_chain_through_address_and_text():
     rows = [row("a.gov", False, False, addr="x.gov"), row("b.gov", False, False, addr="x.gov", text="same"),
             row("c.gov", False, False, text="same"), row("d.gov", False, False)]
     assert sorted(len(g) for g in group_pages(rows)) == [1, 3]
-    assert main_domain([row("wh.gov", False, False, addr="whitehouse.gov"),
-                        row("whitehouse.gov", False, False)]) == "whitehouse.gov"
+    assert main_domain([("wh.gov", "whitehouse.gov"), ("whitehouse.gov", "whitehouse.gov")]) == "whitehouse.gov"
 
 
 def test_copy_of_an_already_partisan_page_is_not_a_change():
