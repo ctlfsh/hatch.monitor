@@ -134,7 +134,7 @@ check_running() {
 # Only this project's images. Older versions can be pulled again.
 prune_images() {
     local ref tag keep
-    keep="$sha $previous $(cat "$root"/{test,prod}/current 2>/dev/null | tr '\n' ' ')"
+    keep="$sha $previous $(cat "$root"/{test,prod}/current 2>/dev/null | tr '\n' ' ' || true)"
     docker image ls --format '{{.Repository}}:{{.Tag}}' | while read -r ref; do
         tag=${ref##*:}
         if [[ $ref == "$registry"-* && $tag =~ ^[0-9a-f]{40}$ && " $keep " != *" $tag "* ]]; then
