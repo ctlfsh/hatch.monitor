@@ -425,13 +425,6 @@ ATTEMPTS_CTE = f"""
     )"""
 
 
-async def latest_sentiment_version(pool: asyncpg.Pool) -> tuple[str, str] | None:
-    """(model, prompt_version) of the most recently stored classification, if any."""
-    row = await pool.fetchrow(
-        "SELECT model, prompt_version FROM sentiment_runs ORDER BY created_at DESC, id DESC LIMIT 1")
-    return (row["model"], row["prompt_version"]) if row else None
-
-
 async def get_status(
     pool: asyncpg.Pool,
     cycle_started_at: datetime | None = None,

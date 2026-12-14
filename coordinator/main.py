@@ -1,18 +1,20 @@
 import asyncio
+import hashlib
 import json
 import logging
 import os
 import signal
 import time
+from collections.abc import Awaitable, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone, timedelta
 from pathlib import Path
-from typing import Literal
+from typing import Annotated, Literal
 
 from fastapi import Depends, FastAPI, HTTPException, Request, Response
-from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel, Field, field_validator
+from fastapi.responses import JSONResponse
+from pydantic import AfterValidator, BaseModel, Field, field_validator
 
 import db
 
@@ -23,7 +25,9 @@ MIN_CYCLE_GAP_HOURS: float = float(os.environ.get("MIN_CYCLE_GAP_HOURS") or 6)
 _raw_cycle_limit = os.environ.get("CYCLE_URL_LIMIT")
 _cycle_url_limit: int | None = int(_raw_cycle_limit) if _raw_cycle_limit else None
 SENTIMENT_MODEL: str = os.environ.get("SENTIMENT_MODEL", "google/gemma-4-31b-it")
-SENTIMENT_PROMPT_VERSION: str = os.environ.get("SENTIMENT_PROMPT_VERSION", "v1")
+CONTENT_CHECK_VERSION: str = os.environ.get("CONTENT_CHECK_VERSION", "off").strip()
+MAX_BODY_BYTES = 8_000_000  # a page of MAX_TEXT_CHARS, escaped
+MAX_CLOCK_DRIFT = timedelta(minutes=10)
 MAX_SENTIMENT_ATTEMPTS: int = int(os.environ.get("MAX_SENTIMENT_ATTEMPTS", 5))
 STATUS_CACHE_SECONDS: float = float(os.environ.get("STATUS_CACHE_SECONDS", 10))
 JOB_TIMEOUT_SECONDS: int = int(os.environ.get("JOB_TIMEOUT_SECONDS", 300))
@@ -36,6 +40,17 @@ log = logging.getLogger("coordinator")
 
 KEYS_FILE = Path(os.environ.get("KEYS_FILE", "/app/keys.json"))
 VALID_ROLES = {"admin", "scraper", "sentiment"}
+
+
+def stored_prompt_version(prompt_version: str, thinking: str, findings_version: str) -> str:
+    """The version the sentiment worker reports with these settings (reported_prompt_version in its worker.py)."""
+    v = f"{prompt_version}+think" if thinking.strip().lower() in {"on", "true", "1"} else prompt_version
+    f = findings_version.strip()
+    return v if f.lower() in {"", "off"} else f"{v}+{f}"
+
+
+SENTIMENT_VERSION = stored_prompt_version(os.environ.get("PROMPT_VERSION", "v1"), os.environ.get("LLM_THINKING", ""),
+                                          os.environ.get("FINDINGS_VERSION", "off"))
 
 
 @dataclass(frozen=True)
@@ -110,11 +125,8 @@ async def lifespan(app: FastAPI):
     except Exception:
         log.warning("cycle_state table not found or unreadable — cycle_started_at set to None")
         app.state.cycle_started_at = None
-    latest = await db.latest_sentiment_version(pool)
-    if latest is not None:
-        _sentiment_target.update(model=latest[0], prompt_version=latest[1])
-    log.info("Status counts sentiment for model=%s prompt_version=%s until a worker asks for work",
-             _sentiment_target["model"], _sentiment_target["prompt_version"])
+    log.info("Accepting labels from model=%s prompt_version=%s content_check=%s",
+             SENTIMENT_MODEL, SENTIMENT_VERSION, CONTENT_CHECK_VERSION)
     asyncio.create_task(reclaim_loop())
     yield
     await db.close_pool()
@@ -122,12 +134,17 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(lifespan=lifespan)
 
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["*"],
-    allow_methods=["GET"],
-    allow_headers=["*"],
-)
+
+@app.middleware("http")
+async def check_before_reading(request: Request, call_next: Callable[[Request], Awaitable[Response]]) -> Response:
+    """Refuse unknown callers and oversized requests before their body is read."""
+    if request.method == "POST":
+        if request.headers.get("X-API-Key", "") not in api_keys:
+            return JSONResponse({"detail": "Invalid or missing API key"}, status_code=401)
+        length = request.headers.get("Content-Length", "0" if "Transfer-Encoding" not in request.headers else "")
+        if not length.isdigit() or int(length) > MAX_BODY_BYTES:
+            return JSONResponse({"detail": "Request too large, or its size is not given"}, status_code=413)
+    return await call_next(request)
 
 
 def require_role(*roles: str):
@@ -143,9 +160,6 @@ def require_role(*roles: str):
 
 
 _status_cache: dict[str, float | dict[str, object] | None] = {"at": 0.0, "data": None}
-# The (model, prompt_version) the sentiment worker last asked for: its stored version can carry
-# suffixes such as "+think+x1", so status counts follow the worker rather than the env default.
-_sentiment_target: dict[str, str] = {"model": SENTIMENT_MODEL, "prompt_version": SENTIMENT_PROMPT_VERSION}
 _status_lock = asyncio.Lock()
 
 
@@ -169,8 +183,8 @@ async def cached_status() -> dict[str, object]:
             app.state.pool,
             cycle_started_at=app.state.cycle_started_at,
             max_scrape_attempts=MAX_SCRAPE_ATTEMPTS,
-            sentiment_model=_sentiment_target["model"],
-            sentiment_prompt_version=_sentiment_target["prompt_version"],
+            sentiment_model=SENTIMENT_MODEL,
+            sentiment_prompt_version=SENTIMENT_VERSION,
             max_sentiment_attempts=MAX_SENTIMENT_ATTEMPTS,
         )
         _status_cache.update(at=time.monotonic(), data=data)
@@ -189,12 +203,25 @@ def next_run_utc() -> str:
     return target.isoformat()
 
 
+def require_configured(model: str, version: str, expected: str) -> None:
+    """The site follows the newest labels and checks, so only the configured model and prompt may add any."""
+    if (model, version) != (SENTIMENT_MODEL, expected):
+        raise HTTPException(status_code=409, detail=f"expected {SENTIMENT_MODEL} {expected}, got {model} {version}")
+
+
 # ── request / response models ────────────────────────────────────────────────
+
+def without_nul(s: str) -> str:
+    return s.replace("\x00", "")  # Postgres cannot store it
+
+
+Text = Annotated[str, AfterValidator(without_nul)]
+
 
 class HeartbeatPayload(BaseModel):
     worker_id: str | None = None  # ignored: identity is the key's name
     url: str | None = Field(default=None, max_length=500)
-    action: Literal["scraping", "analyzing", "waiting"]
+    action: Literal["scraping", "analyzing", "checking", "waiting"]
 
     @field_validator("url")
     @classmethod
@@ -207,18 +234,17 @@ class HeartbeatPayload(BaseModel):
 class ScrapeResult(BaseModel):
     job_id: int
     status_code: int
-    title: str | None = None
-    text: str | None = None
+    title: Text | None = None
+    text: Text | None = None
     word_count: int = 0
-    text_hash: str | None = None
     scraped_at: datetime
-    error: str | None = None
-    warning: str | None = None
+    error: Text | None = None
+    warning: Text | None = None
     final_url: str | None = Field(default=None, max_length=2000)
 
 
 class Finding(BaseModel):
-    quote: str = Field(min_length=1, max_length=500)
+    quote: Text = Field(min_length=1, max_length=500)
     type: Literal["party", "slogan", "attack_previous_admin", "attack_opponents_or_press", "inflammatory", "praise",
                   "presidential_branding"]
 
@@ -227,8 +253,8 @@ class ChunkResult(BaseModel):
     chunk_index: int = Field(ge=0)
     label: Literal["partisan", "neutral"]
     score: float
-    rationale: str
-    partisan_quote: str | None = None
+    rationale: Text
+    partisan_quote: Text | None = None
     findings: list[Finding] | None = Field(default=None, max_length=10)
 
 
@@ -242,7 +268,7 @@ class SentimentBatch(BaseModel):
 class ContentCheck(BaseModel):
     scrape_result_id: int
     kind: Literal["content", "blocked", "error", "maintenance", "login", "archived", "placeholder", "empty"]
-    reason: str = Field(default="", max_length=1000)
+    reason: Text = Field(default="", max_length=1000)
 
 
 class ContentCheckBatch(BaseModel):
@@ -255,13 +281,14 @@ class SentimentFailure(BaseModel):
     scrape_result_id: int
     model: str
     prompt_version: str
-    error: str = Field(max_length=1000)
+    error: Text = Field(max_length=1000)
 
 
 # ── endpoints ─────────────────────────────────────────────────────────────────
 
 @app.get("/healthz")
 async def healthz():
+    await app.state.pool.fetchval("SELECT count(*) FROM cycle_state")
     return {"ok": True}
 
 
@@ -338,6 +365,16 @@ async def post_result(
     caller: Caller = Depends(require_role("scraper")),
 ):
     worker_name = caller.name
+    # Pages with the same hash are merged on the site, so it is worked out here, not taken from the worker.
+    text_hash = None
+    if payload.error is None:
+        if not payload.text:
+            raise HTTPException(status_code=422, detail="a result needs a text or an error")
+        text_hash = hashlib.sha256(payload.text.encode()).hexdigest()[:16]
+    now = datetime.now(timezone.utc)
+    scraped_at = payload.scraped_at if payload.scraped_at.tzinfo else payload.scraped_at.replace(tzinfo=timezone.utc)
+    if abs(now - scraped_at) > MAX_CLOCK_DRIFT:
+        scraped_at = now
     try:
         scrape_result_id = await db.complete_job(
             app.state.pool,
@@ -346,9 +383,9 @@ async def post_result(
             payload.title,
             payload.text,
             payload.word_count,
-            payload.text_hash,
+            text_hash,
             payload.error,
-            payload.scraped_at,
+            scraped_at,
             worker_name=worker_name,
             cycle_started_at=app.state.cycle_started_at,
             warning=payload.warning,
@@ -370,6 +407,7 @@ async def get_content_check_work(
     batch_size: int = 20,
     caller: Caller = Depends(require_role("sentiment")),
 ):
+    require_configured(model, check_version, CONTENT_CHECK_VERSION)
     rows = await db.get_unchecked_scrapes(app.state.pool, model, check_version, batch_size)
     if not rows:
         return Response(status_code=204)
@@ -382,6 +420,7 @@ async def post_content_check_batch(
     payload: ContentCheckBatch,
     caller: Caller = Depends(require_role("sentiment")),
 ):
+    require_configured(payload.model, payload.check_version, CONTENT_CHECK_VERSION)
     inserted = await db.insert_content_checks(app.state.pool, payload.model, payload.check_version, payload.checks)
     not_content = sum(c.kind != "content" for c in payload.checks)
     log.info("worker=%s POST /content-check-batch checks=%d not_content=%d inserted=%d",
@@ -398,7 +437,7 @@ async def get_sentiment_work(
     caller: Caller = Depends(require_role("sentiment")),
 ):
     worker_name = caller.name
-    _sentiment_target.update(model=model, prompt_version=prompt_version)
+    require_configured(model, prompt_version, SENTIMENT_VERSION)
     rows = await db.get_unclassified_scrapes(app.state.pool, model, prompt_version, batch_size,
                                             max_attempts=MAX_SENTIMENT_ATTEMPTS)
     if not rows:
@@ -414,6 +453,7 @@ async def post_sentiment_batch(
     caller: Caller = Depends(require_role("sentiment")),
 ):
     worker_name = caller.name
+    require_configured(payload.model, payload.prompt_version, SENTIMENT_VERSION)
     idx = sorted(c.chunk_index for c in payload.chunks)
     if idx != list(range(len(payload.chunks))):
         raise HTTPException(status_code=422, detail="chunk_index values must be exactly 0..n-1")
@@ -430,6 +470,7 @@ async def post_sentiment_failure(
     caller: Caller = Depends(require_role("sentiment")),
 ):
     worker_name = caller.name
+    require_configured(payload.model, payload.prompt_version, SENTIMENT_VERSION)
     await db.record_sentiment_failure(
         app.state.pool, payload.scrape_result_id, payload.model, payload.prompt_version, payload.error)
     log.warning("worker=%s POST /sentiment-failure scrape_result_id=%d error=%s",
