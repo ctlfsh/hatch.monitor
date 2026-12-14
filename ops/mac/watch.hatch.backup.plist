@@ -7,10 +7,12 @@
     <key>ProgramArguments</key>
     <array>
         <string>/opt/homebrew/bin/bash</string>
-        <string>@HOME@/hatch/src/ops/deploy/nightly.sh</string>
+        <string>@HOME@/hatch/prod/repo/ops/deploy/nightly.sh</string>
     </array>
     <key>EnvironmentVariables</key>
     <dict>
+        <key>HATCH_ROOT</key>
+        <string>@HOME@/hatch</string>
         <key>PATH</key>
         <string>/opt/homebrew/bin:/Applications/OrbStack.app/Contents/MacOS/xbin:/usr/bin:/bin:/usr/sbin:/sbin</string>
     </dict>

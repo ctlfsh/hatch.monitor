@@ -12,7 +12,7 @@ fails. Dumps are in `~/hatch/backups`, the log is `~/hatch/logs/backup.log`, and
 `~/hatch/deploy.env`. To install it and run it once:
 
     plist=~/Library/LaunchAgents/watch.hatch.backup.plist
-    sed "s#@HOME@#$HOME#" ~/hatch/src/ops/mac/watch.hatch.backup.plist >"$plist"
+    sed "s#@HOME@#$HOME#" ~/hatch/prod/repo/ops/mac/watch.hatch.backup.plist >"$plist"
     launchctl bootstrap "gui/$(id -u)" "$plist"
     launchctl kickstart "gui/$(id -u)/watch.hatch.backup"
 

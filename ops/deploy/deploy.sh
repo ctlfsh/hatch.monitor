@@ -7,6 +7,7 @@ set -Eeuo pipefail
 # Older versions, including the one macOS ships, carry on after a failed [[ ]] or (( )) check.
 ((BASH_VERSINFO[0] >= 5)) || { echo "needs bash 5; on a Mac: brew install bash" >&2; exit 1; }
 
+unset target # dc() reads it, and "down --volumes" must never follow a stray value
 stack=$1 sha=$2 now=${3:-false}
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 root=${HATCH_ROOT:-$(cd "$here/../../.." && pwd)}
@@ -15,6 +16,7 @@ registry=ghcr.io/ctlfsh/sentimentor
 workers=(sentiment-worker scraper-worker-1 scraper-worker-2)
 test_workers=(sentiment-worker scraper-worker-1) # one browser, to leave memory for prod
 previous=$(cat "$dir/current" 2>/dev/null || true)
+[[ -z $previous || $previous =~ ^[0-9a-f]{40}$ ]] || { echo "$dir/current is not a commit SHA" >&2; exit 1; }
 changed=false
 
 # shellcheck source=/dev/null
@@ -37,6 +39,12 @@ status() {
         </dev/null
 }
 
+# Written in one step: an empty prod/current would look like a first deploy, with no backup and no way back.
+set_current() {
+    echo "$1" >"$dir/current.new"
+    mv "$dir/current.new" "$dir/current"
+}
+
 queue_empty() {
     status | jq -e '.urls_awaiting == 0 and .jobs.in_progress == 0 and .sentiment_runs.unclassified == 0' >/dev/null
 }
@@ -47,6 +55,8 @@ is_up() { [[ -n $(dc ps --quiet --status running "$1") ]]; }
 idle() {
     local running reported
     is_up coordinator || return 0
+    # left stopped by a deploy that was killed: the queue can't empty
+    is_up sentiment-worker || is_up scraper-worker-1 || is_up scraper-worker-2 || return 0
     queue_empty || return 1
     reported=$(query "SELECT NOT EXISTS (SELECT 1 FROM cycle_state
                       WHERE reported_at IS NULL OR reported_at < cycle_started_at)") || return 1
@@ -107,8 +117,9 @@ refresh_site() {
     (
         flock 8
         tool tools/refresh_views.py
-        tool tools/build_site.py
-        jq -e '.snapshots | length > 0' "$dir/site/data.json" >/dev/null
+        tool tools/build_site.py --out web/site/data.new.json
+        jq -e '.snapshots | length > 0' "$dir/site/data.new.json" >/dev/null
+        mv "$dir/site/data.new.json" "$dir/site/data.json"
         cp "$dir/repo/web/site/index.html" "$dir/site/index.html"
     ) 8>"$dir/site.lock"
 }
@@ -131,6 +142,17 @@ check_running() {
     if grep -qv ' running ' <<<"$after"; then die "not every container is running"; fi
 }
 
+# nginx.conf is a mounted file on a fixed image, so compose sees no reason to restart it.
+restart_web() { dc --profile web up -d --no-build --no-deps --force-recreate web; }
+
+# The exact images that passed on test. A tag can be moved; a digest can't.
+digests() {
+    local name
+    for name in coordinator sentiment-worker scraper-worker tools; do
+        docker image inspect --format '{{join .RepoDigests "\n"}}' "$registry-$name:$sha" | grep "^$registry-$name@"
+    done
+}
+
 # Only this project's images. Older versions can be pulled again.
 prune_images() {
     local ref tag keep
@@ -146,13 +168,19 @@ prune_images() {
 on_exit() {
     local code=$?
     trap - EXIT ERR
+    trap '' INT TERM HUP # a second signal must not cut the rollback short
     ((code != 0)) || return 0
     set +e
     if [[ $stack == prod && $changed == true && -n $previous ]]; then
         say "going back to $previous"
-        if switch_to "$previous" && dc up -d --no-build --wait --wait-timeout 180 &&
+        if switch_to "$previous" && dc up -d --no-build --wait --wait-timeout 180 && restart_web &&
             cp "$dir/repo/web/site/index.html" "$dir/site/index.html"; then
-            alert "Prod deploy failed" "${sha:0:7} failed. Prod is back on ${previous:0:7}. The log is on GitHub."
+            # a new migration can break the old version while its containers look fine
+            if (check_running); then
+                alert "Prod deploy failed" "${sha:0:7} failed. Prod is back on ${previous:0:7}. The log is on GitHub."
+            else
+                alert "Prod needs a look" "${sha:0:7} failed. ${previous:0:7} is running again, but not properly."
+            fi
         else
             alert "Prod is down" "${sha:0:7} failed, and going back to ${previous:0:7} failed too."
         fi
@@ -209,13 +237,18 @@ deploy_test() {
     dc stop "${test_workers[@]}"
 
     mkdir -p "$dir/passed"
-    touch "$dir/passed/$sha"
-    echo "$sha" >"$dir/current"
-    alert "Ready to review: ${sha:0:7}" "Test site: ${TEST_URL:-}. To ship it, run Deploy to prod."
+    if [[ ${LOCAL_IMAGES:-} == true ]]; then : >"$dir/passed/$sha"; else digests >"$dir/passed/$sha"; fi
+    set_current "$sha"
+    alert "Ready to review: ${sha:0:7}" "Test site: ${TEST_URL:-}. To ship it, run Deploy to prod with $sha"
 }
 
 deploy_prod() {
     [[ -f $root/test/passed/$sha ]] || die "$sha has not passed on test"
+
+    if [[ ${LOCAL_IMAGES:-} != true ]]; then
+        [[ $(digests) == "$(<"$root/test/passed/$sha")" ]] || die "the images are not the ones that passed on test"
+    fi
+    if [[ -z $previous && -n $(dc ps --quiet --all) ]]; then die "prod has containers but no prod/current"; fi
 
     if [[ -n $previous ]]; then
         dc up -d --wait --no-recreate postgres
@@ -230,9 +263,12 @@ deploy_prod() {
     dc up -d --wait postgres
     migrate
     dc up -d --no-build --wait --wait-timeout 180 --remove-orphans
+    restart_web
     check_running
     refresh_site
-    echo "$sha" >"$dir/current"
+    trap '' INT TERM HUP
+    set_current "$sha"
+    changed=false
     "$here/publish.sh" || say "publishing failed; the timer will retry"
     alert "Deployed ${sha:0:7}" "Prod is running the new version."
 }
@@ -243,6 +279,7 @@ trap on_exit EXIT
 # on a signal alone, on_exit would see code 0 and do nothing
 trap 'exit 130' INT
 trap 'exit 143' TERM
+trap 'exit 129' HUP
 
 # Before anything stops, so a missing image costs no downtime.
 for name in coordinator sentiment-worker scraper-worker tools; do

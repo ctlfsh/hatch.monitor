@@ -9,7 +9,10 @@ set -a
 source "$root/deploy.env"
 set +a
 
-if CONTAINER=$BACKUP_CONTAINER LOCAL_DIR=$root/backups "$here/../backup/sentimentor-backup.sh"; then exit 0; fi
+find "$root/logs" -name 'deploy-*' -mtime +30 -delete || true
+
+# launchd won't start tomorrow's backup while a hung one is still running
+if CONTAINER=$BACKUP_CONTAINER LOCAL_DIR=$root/backups timeout --kill-after=60 1800 "$here/../backup/sentimentor-backup.sh"; then exit 0; fi
 if [[ -n ${ALERT_URL:-} ]]; then
     curl -fsS -o /dev/null -H "Title: The daily backup failed" -H "Priority: high" \
         -d "The log is in $root/logs/backup.log on $(hostname -s)." "$ALERT_URL" || true
