@@ -33,12 +33,28 @@ jobs:
           - { service: scraper-worker, python: "3.10" } # the Playwright image's version
           - { service: sentiment-worker, python: "3.12" }
           - { service: tools, python: "3.12" }
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: sentimentor
+          POSTGRES_PASSWORD: ci
+          POSTGRES_DB: sentimentor
+        ports: ["5432:5432"]
+        options: --health-cmd "pg_isready -h 127.0.0.1" --health-interval 5s --health-retries 10
+    env:
+      TEST_DATABASE_URL: postgresql://sentimentor:ci@127.0.0.1:5432/sentimentor
     defaults:
       run:
         working-directory: ${{ matrix.service }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - name: Set up the test database
+        working-directory: .
+        run: |
+          psql "$TEST_DATABASE_URL" -v ON_ERROR_STOP=1 -q -f db/init.sql
+          DATABASE_URL="$TEST_DATABASE_URL" uv run --no-project --python 3.12 --with-requirements tools/requirements.txt python tools/migrate.py
       - run: uv venv --python ${{ matrix.python }} .venv
       - run: uv pip install --python .venv/bin/python -r requirements.txt pytest==9.2.0 httpx==0.27.2
       - run: .venv/bin/python -m pytest -q
