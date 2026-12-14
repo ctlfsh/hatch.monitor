@@ -4,7 +4,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from build_site import Site, Snapshot, Traffic, build, partisan_days, traffic_host  # noqa: E402
+from build_site import Site, Snapshot, Traffic, build, group_sites, largest_landing, partisan_days, traffic_host  # noqa: E402
 from fetch_traffic import looks_complete  # noqa: E402
 
 
@@ -26,10 +26,17 @@ def test_visits_go_to_the_landing_host_only_for_homepages():
     assert traffic_host("d.gov", None) == "d.gov"
 
 
-def test_partisan_days_need_a_partisan_snapshot_on_both_sides():
+def test_partisan_days_are_the_measured_ones_and_those_between_two():
     d = [date(2026, 12, n) for n in range(1, 10)]
-    assert partisan_days([(d[0], True), (d[3], True), (d[5], False), (d[8], True)]) == {d[0], d[1], d[2], d[8]}
-    assert partisan_days([(d[0], True), (d[0], False), (d[2], False)]) == set()
+    assert partisan_days([(d[0], True), (d[3], True), (d[5], False), (d[8], True)]) == {d[0], d[1], d[2], d[3], d[8]}
+    assert partisan_days([(d[0], True), (d[0], False), (d[2], False)]) == {d[0]}
+
+
+def test_copies_that_differ_only_in_a_clock_are_one_page():
+    sites = [Site(x, x, f"{x} text", True, "q", "", [], "agency", same_page="k") for x in ("wh.gov", "whitehouse.gov")]
+    data = build([snap(1, *sites)], {}, Traffic({}, {}))
+    (row,) = data["snapshots"]
+    assert (row["partisan_pages"], row["pages"], row["partisan_domains"]) == (1, 1, 2)
 
 
 def test_pages_domains_and_shared_hosts_are_counted_once():
@@ -44,6 +51,13 @@ def test_pages_domains_and_shared_hosts_are_counted_once():
                              "top": {"host": "home.t.gov", "visits": 60}}
     assert [(p["domain"], p["also"], p["category"]) for p in data["pages"]] == \
         [("t.gov", ["ust.gov"], "agency"), ("old.gov", [], "archive")]
+
+
+def test_the_site_most_partisan_addresses_open():
+    s = snap(13, site("a.gov", True, addr="whitehouse.gov/x"), site("b.gov", True, addr="whitehouse.gov"),
+             site("c.gov", True, addr="c.gov"), site("d.gov", False, addr="whitehouse.gov"))
+    s.pages = group_sites(s.sites, {})
+    assert largest_landing(s) == {"host": "whitehouse.gov", "addresses": 2, "of": 3}
 
 
 def test_a_long_gap_starts_a_new_period():

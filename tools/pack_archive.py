@@ -23,6 +23,9 @@ MIN_WORDS = 50
 _PARTY, _SHUTDOWN = r"\b(?:democrat|republican|radical left|schumer)", r"\bshut ?down"
 BLAME = re.compile(rf"[^.!?\n]*{_PARTY}[^.!?\n]*{_SHUTDOWN}[^.!?\n]*[.!?]?"
                    rf"|[^.!?\n]*{_SHUTDOWN}[^.!?\n]*{_PARTY}[^.!?\n]*[.!?]?", re.IGNORECASE)
+# The shutdown clock on whitehouse.gov in fall 2025 ("43d 5h 42m 36s"): copies of one page read seconds apart
+# differ only in this line.
+CLOCK = re.compile(r"\b\d+\s*d\s+\d+\s*h\s+\d+\s*m\s+\d+\s*s\b", re.IGNORECASE)
 OTHER_BRANCHES = {"Federal - Legislative", "Federal - Judicial"}
 
 # A run could cross midnight, so the file it came from names the snapshot.
@@ -35,12 +38,16 @@ SNAPSHOTS = {
     "homepagesv2_29jan_1800.jsonl": ("2026-01-30", "Jan 30, 2026 AM"),
     "homepagesv2_30Jan_1800.jsonl": ("2026-01-30", "Jan 30, 2026 PM"),
     "homepagesv2_31Jan_0530.jsonl": ("2026-01-31", "Jan 31, 2026"),
-    "homepagesv3_31Jan_1300.jsonl": ("2026-02-01", "Feb 1, 2026"),
-    "homepagesv3_1Feb_1200.jsonl":  ("2026-02-02", "Feb 2, 2026"),
-    "homepagesv3_2Feb_0800.jsonl":  ("2026-02-03", "Feb 3, 2026"),
+    "homepagesv3_31Jan_1300.jsonl": ("2026-02-01", "Feb 1, 2026 AM"),
+    "homepagesv3_1Feb_1200.jsonl":  ("2026-02-01", "Feb 1, 2026 PM"),
+    "homepagesv3_2Feb_0800.jsonl":  ("2026-02-02", "Feb 2, 2026"),
     "homepagesv3_3Feb_2000.jsonl":  ("2026-02-04", "Feb 4, 2026"),
     "homepagesv3_8Feb_1200.jsonl":  ("2026-02-08", "Feb 8, 2026"),
 }
+
+
+def text_key(text: str) -> str:
+    return hashlib.sha256(text.encode()).hexdigest()[:16]
 
 
 def main() -> None:
@@ -69,7 +76,7 @@ def main() -> None:
             domain = r["url"].removeprefix("https://")
             if domain in skip or r.get("status") != 200 or len(text.split()) < MIN_WORDS:
                 continue
-            text_hash = hashlib.sha256(text.encode()).hexdigest()[:16]
+            text_hash = text_key(text)
             label = labels.get(text_hash)
             if label is None:
                 missing.add(text_hash)
@@ -78,6 +85,9 @@ def main() -> None:
                 bodies[domain][text_hash] = text
                 partisan = label["label"] == "partisan"
                 texts[text_hash] = {"partisan": partisan, "types": sorted({f["type"] for f in label["findings"]})}
+                same = text_key(CLOCK.sub("", text))
+                if same != text_hash:
+                    texts[text_hash]["same_page"] = same
                 if blame := BLAME.search(text):
                     texts[text_hash]["blame"] = " ".join(blame.group().split())
                 if partisan:

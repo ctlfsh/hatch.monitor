@@ -29,6 +29,7 @@ ARCHIVE = Path(__file__).resolve().parent / "data" / "v1_archive.json"
 OUT = ROOT / "web" / "site" / "data.json"
 # Snapshots further apart than this say nothing about the days between them (v1 ended in Feb 2026).
 MAX_GAP_DAYS = 90
+MAX_UNLABELLED_SHARE = 0.05
 # Landing paths that are still a site's homepage, so the host's visits belong to the page we read.
 HOMEPAGE_PATH = re.compile(r"^/?((home|index|default|en|en-us|main)(\.\w+)?/?)*$", re.IGNORECASE)
 CATEGORIES = ("agency", "archive")
@@ -38,8 +39,8 @@ NOTABLE_EVENTS = {"Nov 13, 2025 PM": "Shutdown ended Nov 12, 2025"}
 
 LIVE_VERSION = "SELECT model, prompt_version FROM sentiment_runs ORDER BY created_at DESC, id DESC LIMIT 1"
 
-# Each URL's last scrape of each cycle day, as in mv_partisan_over_time.
-ROWS = """
+# Each URL's last scrape of each day, from cycles that ran to the end.
+DAILY = """
 WITH daily AS (
     SELECT DISTINCT ON (o.url_id, d.scrape_date)
         d.scrape_date, o.url_id, o.scrape_result_id, o.final_url
@@ -47,9 +48,14 @@ WITH daily AS (
     CROSS JOIN LATERAL (
         SELECT (COALESCE(o.cycle_started_at, o.observed_at) AT TIME ZONE 'UTC')::date AS scrape_date
     ) d
+    WHERE NOT EXISTS (SELECT 1 FROM cycles c
+                      WHERE c.cycle_started_at = o.cycle_started_at AND c.complete IS NOT TRUE)
     ORDER BY o.url_id, d.scrape_date, o.observed_at DESC
 )
-SELECT d.scrape_date, u.domain, page_key(COALESCE(d.final_url, u.url)) AS addr, sr.text_hash,
+"""
+
+ROWS = DAILY + """
+SELECT d.scrape_date, u.domain, page_key(COALESCE(d.final_url, fl.final_url, u.url)) AS addr, sr.text_hash,
        c.is_partisan AS partisan, c.partisan_quote AS quote, c.rationale,
        COALESCE(dm.site_category, 'agency') AS category,
        ARRAY(SELECT DISTINCT f->>'type' FROM sentiment_runs sn, jsonb_array_elements(sn.findings) f
@@ -58,16 +64,23 @@ SELECT d.scrape_date, u.domain, page_key(COALESCE(d.final_url, u.url)) AS addr, 
                AND NOT is_voting_reminder(f->>'quote')) AS types
 FROM daily d
 JOIN urls u                       ON u.id = d.url_id
+LEFT JOIN v_first_landing fl      ON fl.url_id = d.url_id
 LEFT JOIN domains dm              ON dm.domain = u.domain
 JOIN scrape_results sr            ON sr.id = d.scrape_result_id
 JOIN v_complete_classifications c ON c.scrape_result_id = d.scrape_result_id
                                  AND c.model = %(model)s AND c.prompt_version = %(prompt_version)s
 WHERE NOT EXISTS (SELECT 1 FROM v_noncontent_scrapes n WHERE n.scrape_result_id = d.scrape_result_id)
-  -- a cycle still running would show up as a day with few pages
-  AND NOT EXISTS (SELECT 1 FROM cycle_state cs
-                  WHERE d.scrape_date >= (cs.cycle_started_at AT TIME ZONE 'UTC')::date
-                    AND (cs.reported_at IS NULL OR cs.reported_at < cs.cycle_started_at))
 ORDER BY d.scrape_date, u.domain
+"""
+
+# Days with many pages still waiting for a label, for example after the model server was down.
+UNLABELLED = DAILY + """
+SELECT d.scrape_date FROM daily d
+JOIN v_labelable_scrapes l ON l.scrape_result_id = d.scrape_result_id
+LEFT JOIN v_complete_classifications c ON c.scrape_result_id = d.scrape_result_id
+                                      AND c.model = %(model)s AND c.prompt_version = %(prompt_version)s
+GROUP BY d.scrape_date
+HAVING count(*) FILTER (WHERE c.scrape_result_id IS NULL) > %(max_share)s * count(*)
 """
 
 LANDINGS = """
@@ -89,6 +102,7 @@ class Site:
     types: list[str]
     category: str = "agency"
     blame: str = ""
+    same_page: str = ""  # groups copies whose text differs only in a running clock
 
 
 @dataclass
@@ -133,6 +147,7 @@ class SiteData(TypedDict):
     events: list[dict[str, object]]
     comparison: dict[str, object] | None
     sites_tracked: int
+    largest_landing: dict[str, object]
 
 
 def day_label(d: date) -> str:
@@ -142,7 +157,7 @@ def day_label(d: date) -> str:
 def group_sites(sites: list[Site], hosts: dict[str, str]) -> list[Page]:
     """Pages are grouped by what was recorded that day, but named by where their domains lead now:
     days before landing addresses were recorded would otherwise call treasury.gov treas.gov."""
-    groups = [[sites[i] for i in g] for g in page_groups([(s.addr, s.text_hash) for s in sites])]
+    groups = [[sites[i] for i in g] for g in page_groups([(s.addr, s.same_page or s.text_hash) for s in sites])]
     return [Page(main_domain([(s.domain, hosts.get(s.domain, s.domain)) for s in g]), g) for g in groups]
 
 
@@ -202,9 +217,9 @@ def periods(snaps: list[Snapshot]) -> list[list[Snapshot]]:
 
 
 def partisan_days(seen: list[tuple[date, bool]]) -> set[date]:
-    """Days a host counts as partisan: every day between two snapshots in a row that both found it
-    partisan, plus its last snapshot's own day. Days it wasn't loaded don't break the run."""
-    days = {seen[-1][0]} if seen and seen[-1][1] else set()
+    """Days a host counts as partisan: each day a snapshot found it so, and every day between two
+    snapshots in a row that both did. Days it wasn't loaded don't break the run."""
+    days = {day for day, partisan in seen if partisan}
     for (a, was), (b, now) in zip(seen, seen[1:]):
         if was and now:
             days.update(a + timedelta(days=i) for i in range((b - a).days))
@@ -343,7 +358,8 @@ def load_archive(model: str, prompt_version: str, categories: dict[str, str]) ->
     texts = data["texts"]
     snaps = [Snapshot(date.fromisoformat(s["date"]), s["label"], False,
                       [Site(domain, domain, h, texts[h]["partisan"], texts[h].get("quote") or "",
-                            texts[h].get("rationale") or "", texts[h]["types"], categories.get(domain, "agency"), texts[h].get("blame", ""))
+                            texts[h].get("rationale") or "", texts[h]["types"], categories.get(domain, "agency"), texts[h].get("blame", ""),
+                            texts[h].get("same_page", ""))
                        for domain, h in s["sites"].items()])
              for s in data["snapshots"]]
     return snaps, {h: "\n".join(t["shared_quotes"]) for h, t in texts.items() if "shared_quotes" in t}
@@ -369,6 +385,14 @@ def load_traffic(cur, hosts: set[str]) -> Traffic:
     return Traffic(totals, visits)
 
 
+def largest_landing(snap: Snapshot) -> dict[str, object]:
+    """The site most partisan addresses open: one busy page can have dozens of them."""
+    sites = [s for p in snap.pages for s in p.sites if s.partisan]
+    opened = Counter(re.split(r"[/:?]", s.addr)[0] for s in sites)
+    host, count = opened.most_common(1)[0] if opened else ("", 0)
+    return {"host": host, "addresses": count, "of": len(sites)}
+
+
 def build(snaps: list[Snapshot], hosts: dict[str, str], traffic: Traffic,
           text_of: Callable[[str], str] = lambda _: "") -> SiteData:
     for s in snaps:
@@ -381,6 +405,7 @@ def build(snaps: list[Snapshot], hosts: dict[str, str], traffic: Traffic,
         "changes": label_changes(snaps, text_of),
         "events": notable_events(snaps),
         "comparison": same_addresses(snaps),
+        "largest_landing": largest_landing(snaps[-1]),
         "sites_tracked": len({s.domain for snap in snaps for s in snap.sites}),
     }
 
@@ -401,6 +426,11 @@ def main() -> None:
             categories = {r["domain"]: r["site_category"] for r in cur.fetchall()}
             cur.execute(ROWS, dict(version))
             daily = load_daily(cur.fetchall())
+            cur.execute(UNLABELLED, dict(version) | {"max_share": MAX_UNLABELLED_SHARE})
+            waiting = {r["scrape_date"] for r in cur.fetchall()}
+            for day in sorted(waiting):
+                print(f"Left out {day}: too many of its pages have no label yet")
+            daily = [s for s in daily if s.day not in waiting]
             archive, shared_quotes = load_archive(version["model"], version["prompt_version"], categories)
             snaps = archive + daily
             cur.execute(LANDINGS)
