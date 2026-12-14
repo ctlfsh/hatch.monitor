@@ -4,3 +4,18 @@ updates:
     directory: /
     schedule:
       interval: monthly
+  - package-ecosystem: pip
+    directories: [/coordinator, /scraper-worker, /sentiment-worker, /tools]
+    schedule:
+      interval: monthly
+    groups:
+      python:
+        patterns: ["*"]
+    ignore:
+      - dependency-name: playwright # must move together with the browser image
+  - package-ecosystem: docker
+    directories: [/coordinator, /scraper-worker, /sentiment-worker, /tools]
+    schedule:
+      interval: monthly
+    ignore:
+      - dependency-name: playwright/python
