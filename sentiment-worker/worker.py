@@ -8,7 +8,8 @@ from dataclasses import replace
 import requests
 from dotenv import load_dotenv
 
-from llm import ClassificationResult, ContentCheckResult, LLMClient, LLMContentError, chunk_text
+from llm import (ClassificationResult, ContentCheckResult, LLMClient, LLMContentError, LLMRejectedError, LLMSystemError,
+                 checked_quote, chunk_text)
 
 load_dotenv()
 
@@ -125,25 +126,36 @@ def parse_thinking(value: str) -> bool | None:
     sys.exit(f"ERROR: LLM_THINKING must be on, off or unset, got {value!r}")
 
 
+def is_outage(e: Exception, llm: LLMClient) -> bool:
+    """An unreadable reply is the page's doing. A refusal or a timeout is too, if the server still answers others."""
+    if isinstance(e, (LLMRejectedError, LLMSystemError)):
+        return not llm.answers()
+    return not isinstance(e, LLMContentError)
+
+
 def check_items(batch: list[dict[str, object]], llm: LLMClient, model: str, check_version: str) -> str:
     """Check what kind of page each scrape captured and store the results in one POST. Returns
-    "ok" | "system_error" (nothing stored; the batch is re-served) | "post_error"."""
+    "ok" | "system_error" (the checks done so far are stored, the rest re-served) | "post_error"."""
     checks: list[dict[str, object]] = []
+    outage = False
     for item in batch:
         raw_id = item["scrape_result_id"]
         scrape_result_id = raw_id if isinstance(raw_id, int) else int(str(raw_id))
         text = item.get("text")
         try:
             result = llm.check(text if isinstance(text, str) else "")
-        except LLMContentError as e:
-            result = ContentCheckResult(kind="content", reason=f"check failed, kept as content: {e}"[:400])
         except Exception as e:
-            log.error("LLM unavailable during content check (%s: %s) — backing off", type(e).__name__, e)
-            return "system_error"
+            if is_outage(e, llm):
+                log.error("LLM unavailable during content check (%s: %s) — backing off", type(e).__name__, e)
+                outage = True
+                break
+            result = ContentCheckResult(kind="content", reason=f"check failed, kept as content: {e}"[:400])
         if result.kind != "content":
             log.info("scrape_result_id=%d url=%s not content: %s (%s)",
                      scrape_result_id, item.get("url", ""), result.kind, result.reason)
         checks.append({"scrape_result_id": scrape_result_id, "kind": result.kind, "reason": result.reason})
+    if not checks:
+        return "system_error"
     try:
         resp = post_check_batch({"model": model, "check_version": check_version, "checks": checks})
     except Exception as e:
@@ -151,7 +163,7 @@ def check_items(batch: list[dict[str, object]], llm: LLMClient, model: str, chec
         return "post_error"
     log.info("content checks=%d not_content=%d inserted=%s",
              len(checks), sum(c["kind"] != "content" for c in checks), resp.get("inserted"))
-    return "ok"
+    return "system_error" if outage else "ok"
 
 
 def chunk_payload(i: int, r: ClassificationResult) -> dict[str, object]:
@@ -196,13 +208,14 @@ def process_item(item: dict[str, object], llm: LLMClient, model: str, prompt_ver
         results = [llm.classify(c) for c in chunks]
         if findings_on:
             results = [with_findings(c, r, llm) for c, r in zip(chunks, results)]
-    except LLMContentError as e:
+        results = [replace(r, partisan_quote=checked_quote(c, r)) for c, r in zip(chunks, results)]
+    except Exception as e:
+        if is_outage(e, llm):
+            log.error("LLM unavailable (%s: %s) — abandoning batch, backing off", type(e).__name__, e)
+            return "system_error"
         log.warning("scrape_result_id=%d unclassifiable: %s", scrape_result_id, e)
         report_failure(scrape_result_id, model, prompt_version, str(e))
         return "failed"
-    except Exception as e:
-        log.error("LLM unavailable (%s: %s) — abandoning batch, backing off", type(e).__name__, e)
-        return "system_error"
 
     payload: dict[str, object] = {
         "scrape_result_id": scrape_result_id,
@@ -269,7 +282,6 @@ def main():
         if checks_on:
             try:
                 check_batch = get_check_work(model, check_version, batch_size)
-                error_backoff.reset()
             except Exception as e:
                 log.error("GET /content-check-work failed: %s. Retrying.", e)
                 error_backoff.wait()
@@ -277,14 +289,15 @@ def main():
             if check_batch:
                 idle_backoff.reset()
                 post_heartbeat(worker_id, None, "checking")
-                if check_items(check_batch, llm, model, check_version) != "ok":
+                if check_items(check_batch, llm, model, check_version) == "ok":
+                    error_backoff.reset()
+                else:
                     error_backoff.wait()
                 continue
 
         # --- poll for work ---
         try:
             batch = get_sentiment_work(model, prompt_version, batch_size)
-            error_backoff.reset()
         except requests.HTTPError as e:
             if e.response is not None and e.response.status_code == 401:
                 log.error("401 Unauthorized — check API key. Retrying in %ds", error_backoff._current)
@@ -298,6 +311,7 @@ def main():
             continue
 
         if batch is None:
+            error_backoff.reset()
             post_heartbeat(worker_id, None, "waiting")
             log.info("No work available. Backoff %ds", idle_backoff._current)
             idle_backoff.wait()
@@ -308,10 +322,12 @@ def main():
 
         for item in batch:
             post_heartbeat(worker_id, item.get("url") or None, "analyzing")
-            if process_item(item, llm, model, prompt_version, chunk_chars, findings_on) == "system_error":
+            outcome = process_item(item, llm, model, prompt_version, chunk_chars, findings_on)
+            if outcome in {"system_error", "post_error"}:
                 # Nothing was written for this item, so the batch is re-served on the next poll.
                 error_backoff.wait()
                 break
+            error_backoff.reset()
 
         post_heartbeat(worker_id, None, "waiting")
 

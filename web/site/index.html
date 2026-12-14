@@ -734,7 +734,7 @@
       <h3>What is checked</h3>
       <p>
         The homepage of every registered executive-branch .gov domain is loaded in a real browser once a day,
-        and the text a visitor would see is read. Thirteen earlier snapshots cover October 2025 to February 2026.
+        and its text is read. That includes text a visitor may not see at first, such as closed menus and pop-ups. Thirteen earlier snapshots cover October 2025 to February 2026.
         Nothing was collected between February 8 and December 7, 2026, so the charts show two separate
         periods on the same scale. Congress and the courts are not included in either.
       </p>
@@ -773,9 +773,11 @@
         Many domains lead to the same page: <code>treasury.gov</code>, <code>treas.gov</code> and
         <code>ustreas.gov</code> all open <code>home.treasury.gov</code>. The headline counts each distinct page once.
         The domain figure counts every address that leads to partisan content. Domains are treated as one page when they land
-        on the same address or show identical text. Landing addresses have been recorded since December 13, 2026;
-        earlier snapshots are matched by identical text only.
+        on the same address or show identical text. Landing addresses have been recorded since December 13, 2026. For earlier
+        December days, the first address recorded for each domain is used. The 2025–26 snapshots are matched by identical text,
+        ignoring a running shutdown clock.
       </p>
+      <p id="method-landing"></p>
       <p>
         Two groups are kept out of the totals: archived White House sites from past administrations, which have their own
         filter above, and <code>voa.gov</code>, whose homepage is news coverage.
@@ -785,20 +787,22 @@
         The messages in <em>The day the shutdown banners came down</em> were found by searching the page text, not by the model:
         any sentence that mentions both a shutdown and a party, the &ldquo;radical left&rdquo; or Senator Schumer. Messages that
         differ only in the agency's name are counted as one wording. The two scans ran from about midnight to 7am and from noon
-        to 7pm Eastern time on November 13, 2025.
+        to 7pm Eastern time on November 13, 2025. One address that had a message in the morning could not be read in the evening,
+        and is counted as no longer showing it.
       </p>
       <h3>Visits</h3>
       <p>
         Visit counts come from the <a href="https://analytics.usa.gov/" target="_blank" rel="noopener">Digital Analytics
         Program (DAP)</a>, run by GSA. A visit is a session, not a person, and covers the whole host, so some visitors
         never saw the homepage. Visits are counted at the address a domain lands on (<code>home.treasury.gov</code>, not
-        <code>treasury.gov</code>), once per host. Other subdomains are not added. For the 2025–26 snapshots, today's landing addresses are assumed.
+        <code>treasury.gov</code>), once per host. A domain that opens an inner page of another site keeps its own count. Other subdomains are not added. For the 2025–26 snapshots, today's landing addresses are assumed.
       </p>
       <p>
         <strong>DAP has no usable count for the White House.</strong> <code>whitehouse.gov</code> is missing on most days and
         showed fewer than 200 visits a day when it did appear, in November 2026. Many smaller sites are missing too, so these
         figures understate the real reach. <span id="method-coverage"></span>
         DAP takes several days to complete a day's figures, so visits run a few days behind the labels.
+        Figures published here before December 14, 2026 were slightly different: pages are now matched the same way on every day.
       </p>
       <p>
         <strong>White House estimate:</strong> very roughly 150,000 to 450,000 visits a day, worked out in December 2026 and kept
@@ -810,8 +814,8 @@
         range. A site's tier is a weak guide: across .gov sites it came within a factor of two of the DAP count less than half the time.
       </p>
       <p>
-        <strong>Daily estimate:</strong> a site's visits count for the days between two snapshots only if its
-        homepage was partisan in both. The longest such stretch is the 77 days from November 13, 2025 to January 29, 2026;
+        <strong>Daily estimate:</strong> a site's visits count on each snapshot day that found its homepage partisan, and on the days
+        between two snapshots if both did. The longest such stretch is the 77 days from November 13, 2025 to January 29, 2026;
         a page could have changed and changed back in that time. The cumulative total restarts in each period.
         DAP's <code>(other)</code> bucket is excluded from the total traffic shown beside the estimate because of an
         <a href="https://github.com/18F/analytics.usa.gov/issues/1621" target="_blank" rel="noopener">unexplained spike</a>
@@ -835,9 +839,8 @@
 
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
 <script>
-  const STATUS_URL = window.location.hostname === 'localhost'
-    ? 'http://localhost:8000/public/status'
-    : '/api/status';
+  const STATUS_URL = '/api/status';
+  const MAX_SCRAPE_AGE_HOURS = 26;
 
   let statusMap = null;
   const workerMarkers = {};
@@ -847,7 +850,7 @@
     document.getElementById('status-modal-overlay').classList.add('open');
     if (!mapInitialized) {
       mapInitialized = true;
-      statusMap = L.map('worker-map').setView([21.3, -158.0], 12);
+      statusMap = L.map('worker-map').setView([21.3, -158.0], 9);
       L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
         attribution: '© OpenStreetMap contributors'
       }).addTo(statusMap);
@@ -907,8 +910,8 @@
       if (!res.ok) { light.className = 'red'; return; }
       const d = await res.json();
 
-      const hasWorkers = d.workers && d.workers.some(w => w.completed > 0);
-      light.className = hasWorkers ? 'green' : 'red';
+      const age = d.last_scrape_at ? (Date.now() - new Date(d.last_scrape_at)) / 36e5 : Infinity;
+      light.className = age < MAX_SCRAPE_AGE_HOURS ? 'green' : 'red';
 
       document.getElementById('stat-awaiting').textContent =
         (d.urls_awaiting ?? 0).toLocaleString();
@@ -1423,6 +1426,11 @@ function comparisonNote() {
 function renderMethod() {
   document.getElementById('method-model').textContent = site.model;
   document.getElementById('method-prompt').textContent = site.prompt_version;
+  const landing = site.largest_landing;
+  if (landing && landing.addresses > 1) {
+    document.getElementById('method-landing').textContent =
+      `Of the ${landing.of} addresses that led to partisan content in the latest snapshot, ${landing.addresses} open ${landing.host}.`;
+  }
   const visited = site.snapshots.filter(s => s.visits).at(-1);
   if (visited) {
     document.getElementById('method-coverage').textContent =
