@@ -1,6 +1,8 @@
 # Sentimentor v2 — Deployment Guide
 
-This guide walks you through deploying the full Sentimentor v2 system from scratch on a single machine (your local Mac or a Linux server like nalu01). No prior knowledge of the codebase is assumed, but you should be comfortable with a terminal.
+This guide sets up a copy of the system from scratch on one machine, for development or on a new server. You should be comfortable with a terminal.
+
+> **The live system is separate.** It runs on the Mac as `hatch-prod`, from `~/hatch/prod`, and new versions reach it only through the private `hatch.deploy` repo. To run a command from this guide on it, replace `docker compose` with `~/hatch/src/ops/deploy/compose.sh prod`. **Never use `down --volumes` or `down -v` there: it deletes the live database.** To restore a backup, see [`ops/backup/README.md`](ops/backup/README.md).
 
 ---
 
@@ -19,7 +21,7 @@ A FastAPI web service that is the brain of the system. It:
 - Accepts scrape results back from scraper workers and stores them
 - Hands out batches of unclassified scrape results to the sentiment worker
 - Accepts sentiment classifications back and stores them
-- Reclaims stalled jobs every 60 seconds (if a worker crashes mid-job, the job is reset after 5 minutes)
+- Reclaims stalled jobs every 60 seconds (if a worker crashes mid-job, the job counts as a failed try after 5 minutes)
 - Exposes a `/status` endpoint so you can see what's happening
 - All API access is authenticated with static API keys stored in `coordinator/keys.json`
 
@@ -79,11 +81,11 @@ If you want to use a local Ollama instance instead, see the **LLM backend option
 ## Step 1: Clone the Repository
 
 ```bash
-git clone https://github.com/ctlfsh/sentimentor-v2.git
-cd sentimentor-v2
+git clone https://github.com/ctlfsh/hatch.monitor.git
+cd hatch.monitor
 ```
 
-All commands in this guide are run from inside the `sentimentor-v2/` directory unless noted otherwise.
+All commands in this guide are run from inside the `hatch.monitor/` directory unless noted otherwise.
 
 ---
 
@@ -393,7 +395,7 @@ docker compose logs <service-name>
 
 Drop into an interactive psql session:
 ```bash
-docker exec -it sentimentor-v2-postgres-1 psql -U sentimentor -d sentimentor
+docker compose exec postgres psql -U sentimentor -d sentimentor
 ```
 
 Useful queries:
@@ -414,7 +416,7 @@ Type `\q` to exit psql.
 
 **Note:** `mv_latest_sentiment` is a materialized view — it does not update automatically as new scrapes come in. Refresh it manually before querying to get current results:
 ```bash
-docker exec -it sentimentor-v2-postgres-1 psql -U sentimentor -d sentimentor -c "REFRESH MATERIALIZED VIEW mv_latest_sentiment;"
+docker compose exec postgres psql -U sentimentor -d sentimentor -c "REFRESH MATERIALIZED VIEW mv_latest_sentiment;"
 ```
 
 ---
@@ -432,13 +434,6 @@ docker compose down
 ```
 
 This stops and removes containers but keeps the database volume intact. All data is preserved.
-
-### Stop and wipe the database (destructive — all data lost)
-```bash
-docker compose down -v
-```
-
-Only do this if you want to start completely fresh.
 
 ### Re-seed URLs (run periodically to catch registry changes)
 ```bash
@@ -469,9 +464,9 @@ curl -X POST -H "X-API-Key: <admin-key>" "http://localhost:8000/admin/start-cycl
 Add `&limit=N` to activate only N URLs. Within `MIN_CYCLE_GAP_HOURS` (default 6) of the last cycle it answers 409 unless you add `&force=true`: cycles close together can get our address blocked. Watch progress with `curl -s localhost:8000/public/status`: `urls_awaiting` counts down to 0 as the cycle finishes. Each URL gets up to `MAX_SCRAPE_ATTEMPTS` tries per cycle; a site that also refused us (403 etc.) last time gets one, and one blocked for over a week is only tried weekly; jobs stuck longer than `JOB_TIMEOUT_SECONDS` are reclaimed automatically.
 
 ### Sentiment failures
-Each scrape is classified all-or-nothing: either every chunk is stored or nothing is. Provider outages (auth, 5xx, network) are retried with backoff and never blamed on a scrape. A scrape whose text can't be classified (HTTP 400, unparseable replies) is recorded in `sentiment_failures`, retried up to `MAX_SENTIMENT_ATTEMPTS` times, then retried again 24 h after its last attempt. `sentiment_failing` in `/public/status` counts the ones waiting out that cooldown. To see why:
+Each scrape is classified all-or-nothing: either every chunk is stored or nothing is. When a request fails, the worker sends the model a tiny one. If that fails too, the server is down: the worker waits and blames no scrape. If it works, the scrape is the problem (a refusal, timeouts or an unreadable reply): it is recorded in `sentiment_failures`, retried up to `MAX_SENTIMENT_ATTEMPTS` times, then retried again 24 h after its last attempt. `sentiment_failing` in `/public/status` counts the ones waiting out that cooldown. To see why:
 ```bash
-docker exec -it sentimentor-v2-postgres-1 psql -U sentimentor -d sentimentor -c "SELECT scrape_result_id, attempts, last_error FROM sentiment_failures ORDER BY last_attempt_at DESC LIMIT 20;"
+docker compose exec postgres psql -U sentimentor -d sentimentor -c "SELECT scrape_result_id, attempts, last_error FROM sentiment_failures ORDER BY last_attempt_at DESC LIMIT 20;"
 ```
 To retry them all now (e.g. after fixing `LLM_MODEL`): `DELETE FROM sentiment_failures;`
 
@@ -517,24 +512,15 @@ docker compose --profile tools run --rm tools python tools/gap_report.py
     -H "Authorization: Bearer <your-key>"
   ```
 
-### Database volume permissions issue (Linux only)
-If Postgres fails to start with a permissions error on Linux:
-```bash
-docker compose down -v
-docker compose up -d postgres
-```
-Docker will recreate the volume with correct permissions.
-
 ### `relation "jobs" does not exist` / schema not initialized
 Postgres only runs `init.sql` on a **fresh, empty volume**. If the volume already existed (even from a failed first start), the schema is never created and every coordinator query fails with `UndefinedTableError`.
 
-Fix: wipe the volume and restart:
+If the database is empty, load the schema by hand, then run the migrations (Step 5):
 ```bash
-docker compose down -v
-docker compose up -d postgres coordinator
+docker compose exec -T postgres psql -U sentimentor -d sentimentor -v ON_ERROR_STOP=1 < db/init.sql
 ```
 
-Confirm `init.sql` ran:
+Otherwise, confirm `init.sql` ran:
 ```bash
 docker compose logs postgres | grep -i "init\|error"
 ```

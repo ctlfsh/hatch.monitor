@@ -20,14 +20,26 @@ nalu01 — docker-compose.yml
                          refresh views → sync CISA URLs → start cycle → summary / alerts
 ```
 
-## Quickstart
+## Live system
+
+It runs on the Mac from `~/hatch`, as the Docker project `hatch-prod`, next to a test copy, `hatch-test`.
+
+| Task | How |
+|---|---|
+| Deploy | Merge to `main`, then run "Deploy to test" and "Deploy to prod" in the private `hatch.deploy` repo |
+| Run a command below on it | Replace `docker compose` with `~/hatch/src/ops/deploy/compose.sh prod` |
+| Restore a backup | [`ops/backup/README.md`](ops/backup/README.md) |
+
+Never run `compose.sh prod down --volumes`: it deletes the live database.
+
+## Quickstart for development
 
 Full setup is in [`deploy.md`](deploy.md). In short (on a Mac with OrbStack, put its CLI on PATH first:
 `export PATH="/Applications/OrbStack.app/Contents/MacOS/xbin:$PATH"`, and use `docker-compose` if the
 `docker compose` plugin isn't registered):
 
 ```bash
-cp .env.example .env                     # fill in POSTGRES_PASSWORD, keys, LLM_API_KEY
+cp .env.example .env                     # fill in POSTGRES_PASSWORD, keys, LLM_API_KEY, and set CYCLE_URL_LIMIT=10
 # create coordinator/keys.json with tools/generate_key.py <name> <role>
 docker compose up -d postgres coordinator
 docker compose --profile tools run --rm tools python tools/migrate.py

@@ -160,17 +160,6 @@ services:
     ports:
       - "${WEB_BIND:-127.0.0.1}:${WEB_PORT:-8080}:80"
 
-  pgweb:
-    image: sosedoff/pgweb
-    profiles: ["tools"]
-    depends_on:
-      postgres:
-        condition: service_healthy
-    environment:
-      DATABASE_URL: postgresql://sentimentor:${POSTGRES_PASSWORD}@postgres:5432/sentimentor?sslmode=disable
-    ports:
-      - "127.0.0.1:8081:8081"
-
   scheduler:
     image: ghcr.io/ctlfsh/sentimentor-tools:${IMAGE_TAG:-dev}
     build: ./tools
