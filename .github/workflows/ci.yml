@@ -30,7 +30,7 @@ jobs:
       matrix:
         include:
           - { service: coordinator, python: "3.12" }
-          - { service: scraper-worker, python: "3.10" } # the Playwright image's version
+          - { service: scraper-worker, python: "3.12" }
           - { service: sentiment-worker, python: "3.12" }
           - { service: tools, python: "3.12" }
     services:

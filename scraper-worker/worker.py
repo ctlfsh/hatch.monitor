@@ -1,4 +1,3 @@
-import hashlib
 import logging
 import os
 import random
@@ -12,10 +11,10 @@ from datetime import datetime, timezone
 import requests
 from bs4 import BeautifulSoup
 from playwright.sync_api import sync_playwright, TimeoutError as PlaywrightTimeoutError
-from playwright.sync_api import Browser
+from playwright.sync_api import Browser, Response
 
-from proc import (BLOCKED_STATUSES, classify_outcome, clean_final_url, is_browser_error_url, no_website_error,
-                  run_in_subprocess, should_try_www, www_url)
+from proc import (BLOCKED_STATUSES, classify_outcome, clean_final_url, is_browser_error_url, is_private_address,
+                  no_website_error, run_in_subprocess, should_try_www, write_result, www_url)
 
 # ---------------------------------------------------------------------------
 # Module-level config — read with .get() so missing vars don't crash on import.
@@ -63,6 +62,9 @@ class NavigationError(Exception):
     pass
 
 
+NO_ANSWER = "fetch timed out: no answer"
+
+
 def _user_agent(browser: Browser) -> str:
     major = browser.version.split(".")[0]
     return ("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 "
@@ -82,14 +84,10 @@ def fetch(url: str, wait_ms: int = 3000, goto_timeout: int = 30000, headless: bo
         if engine == "firefox":
             browser = p.firefox.launch(headless=headless)
         else:
+            # channel "chromium" is the full browser in its new headless mode, not the headless shell
             browser = p.chromium.launch(
-                headless=False,
-                args=[
-                    "--disable-blink-features=AutomationControlled",
-                    "--disable-dev-shm-usage",
-                    "--no-sandbox",
-                ] + (["--headless=new"] if headless else []),
-            )
+                channel="chromium", headless=headless, chromium_sandbox=True,
+                args=["--disable-blink-features=AutomationControlled", "--disable-dev-shm-usage"])
         try:
             context = browser.new_context(
                 viewport={"width": 1920, "height": 1080},
@@ -99,7 +97,15 @@ def fetch(url: str, wait_ms: int = 3000, goto_timeout: int = 30000, headless: bo
             )
             page = context.new_page()
 
-            response = None
+            # The page's own responses, redirects included: the last one gives the status even if the
+            # load event never fires, and the server that really answered.
+            documents: list[Response] = []
+
+            def remember(r: Response) -> None:
+                if r.request.is_navigation_request() and r.frame == page.main_frame:
+                    documents.append(r)
+
+            page.on("response", remember)
             load_timed_out = False
 
             # Primary strategy: load — fires on the browser's real load event, equivalent
@@ -108,19 +114,20 @@ def fetch(url: str, wait_ms: int = 3000, goto_timeout: int = 30000, headless: bo
             t0 = time.time()
             log(f"GOTO START url={url} engine={engine} strategy=load")
             try:
-                response = page.goto(url, wait_until="load", timeout=goto_timeout)
-                log(f"GOTO OK url={url} strategy=load status={response.status if response else '?'} elapsed={time.time()-t0:.1f}s")
+                page.goto(url, wait_until="load", timeout=goto_timeout)
+                log(f"GOTO OK url={url} strategy=load elapsed={time.time()-t0:.1f}s")
             except PlaywrightTimeoutError:
-                # load event timed out — page content is still available in the browser,
-                # don't re-navigate. Status is unknown.
+                if not documents:
+                    raise NavigationError(f"{NO_ANSWER} within {goto_timeout // 1000}s")
+                # The load event never fired, but the page is there: don't navigate again.
                 load_timed_out = True
                 log(f"GOTO TIMEOUT url={url} strategy=load elapsed={time.time()-t0:.1f}s — continuing with page as-is")
             except Exception as e:
                 log(f"GOTO ERROR url={url} strategy=load error={e} elapsed={time.time()-t0:.1f}s — trying domcontentloaded fallback")
                 t1 = time.time()
                 try:
-                    response = page.goto(url, wait_until="domcontentloaded", timeout=goto_timeout)
-                    log(f"GOTO FALLBACK OK url={url} strategy=domcontentloaded status={response.status if response else '?'} elapsed={time.time()-t1:.1f}s")
+                    page.goto(url, wait_until="domcontentloaded", timeout=goto_timeout)
+                    log(f"GOTO FALLBACK OK url={url} strategy=domcontentloaded elapsed={time.time()-t1:.1f}s")
                 except Exception as e2:
                     log(f"GOTO FALLBACK FAIL url={url} strategy=domcontentloaded error={e2} elapsed={time.time()-t1:.1f}s")
                     raise NavigationError(str(e2).splitlines()[0][:300]) from e2
@@ -137,26 +144,22 @@ def fetch(url: str, wait_ms: int = 3000, goto_timeout: int = 30000, headless: bo
             if is_browser_error_url(page.url):
                 raise NavigationError(f"browser error page ({page.url.split('#')[0][:60]})")
 
+            last = documents[-1] if documents else None
+            server = last.server_addr() if last else None
+            if server and is_private_address(server["ipAddress"]):
+                raise NavigationError("the site leads to a private address")
             html = page.content()
-            log(f"PAGE CONTENT url={url} chars={len(html)} response_set={response is not None}")
-            return (response.status if response else None), html, load_timed_out, page.url
+            log(f"PAGE CONTENT url={url} chars={len(html)} status={last.status if last else '?'}")
+            return (last.status if last else None), html, load_timed_out, page.url
         finally:
             browser.close()
-
-
-# ---------------------------------------------------------------------------
-# Hash — called only on successful fetches
-# ---------------------------------------------------------------------------
-
-def compute_hash(text: str) -> str:
-    return hashlib.sha256(text.encode()).hexdigest()[:16]
 
 
 # ---------------------------------------------------------------------------
 # Subprocess isolation — Playwright crash or hang stays in the child, not the worker loop
 # ---------------------------------------------------------------------------
 
-def _fetch_worker(url, wait_ms, goto_timeout, headless, max_chars, engine, tmpdir, result_queue):
+def _fetch_worker(url, wait_ms, goto_timeout, headless, max_chars, engine, tmpdir, result_path):
     os.setpgrp()
     os.environ["TMPDIR"] = tmpdir
     logs: list[str] = []
@@ -164,7 +167,7 @@ def _fetch_worker(url, wait_ms, goto_timeout, headless, max_chars, engine, tmpdi
         status, html, load_timed_out, final_url = fetch(url, wait_ms=wait_ms, goto_timeout=goto_timeout,
                                                         headless=headless, logs=logs, engine=engine)
         title, text = extract_text(html)
-        result_queue.put({
+        write_result(result_path, {
             "status": "ok",
             "status_code": status,
             "title": title,
@@ -176,7 +179,8 @@ def _fetch_worker(url, wait_ms, goto_timeout, headless, max_chars, engine, tmpdi
             "logs": logs,
         })
     except Exception as e:
-        result_queue.put({"status": "error", "error": f"{type(e).__name__}: {e}", "logs": logs})
+        error = str(e) if isinstance(e, NavigationError) else f"{type(e).__name__}: {e}"
+        write_result(result_path, {"status": "error", "error": error, "logs": logs})
 
 
 def run_fetch_subprocess(url: str, wait_ms: int, goto_timeout: int, headless: bool, fetch_timeout: int,
@@ -228,7 +232,7 @@ def sweep_stale_tmp() -> int:
     root = tempfile.gettempdir()
     removed = 0
     for name in os.listdir(root):
-        if name.startswith(("fetch-", "playwright_", "playwright-artifacts-")):
+        if name.startswith(("fetch-", "result-", "playwright_", "playwright-artifacts-")):
             shutil.rmtree(os.path.join(root, name), ignore_errors=True)
             removed += 1
     return removed
@@ -403,12 +407,11 @@ def main():
         res, status_code, title, text, word_count = (
             attempt.res, attempt.status_code, attempt.title, attempt.text, attempt.word_count)
         error, warning = attempt.error, attempt.warning
-        text_hash = compute_hash(text) if error is None else None
 
         log.info(
-            "DONE job_id=%d url=%s status=%s words=%d chars=%d html_chars=%s truncated=%s hash=%s error=%s warning=%s elapsed=%.1fs",
+            "DONE job_id=%d url=%s status=%s words=%d chars=%d html_chars=%s truncated=%s error=%s warning=%s elapsed=%.1fs",
             job_id, url, status_code, word_count, len(text), res.get("html_chars"),
-            res.get("truncated"), text_hash or "none", error, warning, fetch_elapsed,
+            res.get("truncated"), error, warning, fetch_elapsed,
         )
 
         # --- post result ---
@@ -420,7 +423,6 @@ def main():
             "title": title,
             "text": text if error is None else None,
             "word_count": word_count if error is None else 0,
-            "text_hash": text_hash,
             "scraped_at": datetime.now(timezone.utc).isoformat(),
             "error": error,
             "warning": warning,

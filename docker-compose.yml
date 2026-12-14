@@ -24,6 +24,7 @@ services:
         max-file: "3"
 
   coordinator:
+    networks: [default, scraping]
     image: ghcr.io/ctlfsh/sentimentor-coordinator:${IMAGE_TAG:-dev}
     build: ./coordinator
     restart: unless-stopped
@@ -96,6 +97,10 @@ services:
     build: ./scraper-worker
     restart: unless-stopped
     init: true
+    # seccomp.json is Docker's default profile plus what Chromium's own sandbox needs
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true", "seccomp:./scraper-worker/seccomp.json"]
+    networks: [scraping]
     shm_size: "2gb"
     depends_on:
       coordinator:
@@ -119,6 +124,10 @@ services:
     build: ./scraper-worker
     restart: unless-stopped
     init: true
+    # seccomp.json is Docker's default profile plus what Chromium's own sandbox needs
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true", "seccomp:./scraper-worker/seccomp.json"]
+    networks: [scraping]
     shm_size: "2gb"
     depends_on:
       coordinator:
@@ -204,6 +213,11 @@ services:
       options:
         max-size: "50m"
         max-file: "3"
+
+# Keeps the admin key and the database's traffic off the network of the scrapers, which open pages we don't control.
+# The database's password is still what protects it: its address can be reached from there.
+networks:
+  scraping:
 
 volumes:
   postgres_data:

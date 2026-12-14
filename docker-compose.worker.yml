@@ -2,6 +2,11 @@ services:
   scraper-worker:
     image: ghcr.io/ctlfsh/sentimentor-scraper-worker:latest
     restart: unless-stopped
+    init: true
+    shm_size: "2gb"
+    # seccomp.json (from scraper-worker/ in the repo) is Docker's default profile plus what Chromium's own sandbox needs
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true", "seccomp:./seccomp.json"]
     environment:
       COORDINATOR_URL: ${COORDINATOR_URL}
       API_KEY: ${API_KEY}

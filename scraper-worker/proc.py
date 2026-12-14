@@ -1,57 +1,47 @@
 """Subprocess runner with a hard deadline.
 
-Reads the result queue BEFORE joining. Joining first deadlocks whenever the
-child's payload exceeds the OS pipe buffer (~64 KB): the child can't exit
-until its queue feeder thread flushes, and nothing reads the pipe.
+The child hands its result over in a file, renamed into place once written. A queue or pipe can block
+the parent past its deadline: on a large payload, or when the child is killed halfway through one.
 """
+import ipaddress
+import json
 import multiprocessing
 import os
-import queue
 import signal
+import tempfile
 import time
 from collections.abc import Callable
 from multiprocessing.process import BaseProcess
 
 
-def run_in_subprocess(target: Callable[..., None], args: tuple[object, ...], timeout: float,
-                      grace: float = 5.0) -> tuple[dict[str, object] | None, str, int | None, float]:
-    """Run target(*args, result_queue) in a fresh spawned process.
+def write_result(path: str, result: dict[str, object]) -> None:
+    with open(f"{path}.partial", "w") as f:
+        json.dump(result, f)
+    os.replace(f"{path}.partial", path)
+
+
+def run_in_subprocess(target: Callable[..., None], args: tuple[object, ...],
+                      timeout: float) -> tuple[dict[str, object] | None, str, int | None, float]:
+    """Run target(*args, result_path) in a fresh spawned process; it stores its result with write_result.
 
     Returns (result, outcome, pid, elapsed) where outcome is one of
     "ok" | "timeout" | "no_result".
     """
-    ctx = multiprocessing.get_context("spawn")
-    q = ctx.Queue()
-    p = ctx.Process(target=target, args=(*args, q))
-    p.start()
-    pid = p.pid
     t0 = time.monotonic()
-    deadline = t0 + timeout
-    result: dict[str, object] | None = None
-    outcome = "timeout"
-
-    while True:
-        remaining = deadline - time.monotonic()
-        if remaining <= 0:
-            break
-        try:
-            result = q.get(timeout=min(1.0, remaining))
-            outcome = "ok"
-            break
-        except queue.Empty:
-            if not p.is_alive():
-                try:
-                    result = q.get(timeout=1.0)
-                    outcome = "ok"
-                except queue.Empty:
-                    outcome = "no_result"
-                break
-
-    p.join(timeout=0 if outcome == "timeout" else grace)
-    if p.is_alive():
+    with tempfile.TemporaryDirectory(prefix="result-", ignore_cleanup_errors=True) as folder:
+        path = os.path.join(folder, "result.json")
+        p = multiprocessing.get_context("spawn").Process(target=target, args=(*args, path))
+        p.start()
+        pid = p.pid
+        p.join(timeout)
+        outcome = "timeout" if p.is_alive() else "no_result"
         _kill_tree(p)
-    q.close()
-    return result, outcome, pid, round(time.monotonic() - t0, 1)
+        try:
+            with open(path) as f:
+                result: dict[str, object] = json.load(f)
+        except FileNotFoundError:
+            return None, outcome, pid, round(time.monotonic() - t0, 1)
+    return result, "ok", pid, round(time.monotonic() - t0, 1)
 
 
 def _kill_tree(p: BaseProcess) -> None:
@@ -63,6 +53,11 @@ def _kill_tree(p: BaseProcess) -> None:
             pass
     p.kill()
     p.join()
+
+
+def is_private_address(ip: str) -> bool:
+    """Not on the public internet: this machine, its containers or the home network."""
+    return not ipaddress.ip_address(ip.partition("%")[0]).is_global
 
 
 BLOCKED_STATUSES = frozenset({401, 403, 429})
