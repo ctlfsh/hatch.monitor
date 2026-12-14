@@ -1,6 +1,5 @@
 -- Rebuild both dashboard views on scrape_observations (sightings) and complete
 -- classifications only. Column names are unchanged for the data.json build.
--- See bugfixes-updates-dec.md §3.2–3.3.
 DROP MATERIALIZED VIEW IF EXISTS mv_latest_sentiment;
 DROP MATERIALIZED VIEW IF EXISTS mv_partisan_over_time;
 

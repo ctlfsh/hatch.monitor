@@ -1,5 +1,5 @@
 -- One row per successful sighting of a page. scrape_results stays the content table
--- (one row per distinct (url, text) plus error rows). See bugfixes-updates-dec.md §3.1.
+-- (one row per distinct (url, text) plus error rows).
 CREATE TABLE IF NOT EXISTS scrape_observations (
     id               BIGSERIAL PRIMARY KEY,
     url_id           INTEGER     NOT NULL REFERENCES urls(id),
