@@ -47,15 +47,27 @@ WITH target AS (
 ),
 seen AS (
     SELECT o.url_id, o.scrape_result_id, o.observed_at, o.final_url,
-           o.cycle_started_at = %(cycle)s AS is_current, c.is_partisan, c.partisan_quote
+           o.cycle_started_at = %(cycle)s AS is_current, c.is_partisan, c.partisan_quote, c.last_classified_at
     FROM scrape_observations o
     JOIN v_complete_classifications c ON c.scrape_result_id = o.scrape_result_id
     JOIN target t ON t.model = c.model AND t.prompt_version = c.prompt_version
     WHERE o.cycle_started_at <= %(cycle)s
       AND NOT EXISTS (SELECT 1 FROM v_noncontent_scrapes n WHERE n.scrape_result_id = o.scrape_result_id)
 ),
+-- When the cycle before this one was reported. Without labels of this prompt version by then, nothing was.
+last_report AS (
+    SELECT max(finished_at) AS at FROM cycles, target t
+    WHERE cycle_started_at < %(cycle)s
+      AND finished_at > (SELECT min(sn.created_at) FROM sentiment_runs sn
+                         WHERE sn.model = t.model AND sn.prompt_version = t.prompt_version)
+),
 cur AS (SELECT DISTINCT ON (url_id) * FROM seen WHERE is_current ORDER BY url_id, observed_at DESC),
-prev AS (SELECT DISTINCT ON (url_id) * FROM seen WHERE NOT is_current ORDER BY url_id, observed_at DESC)
+-- A label that came after that report was never compared, so the one before it still counts as the last known.
+prev AS (
+    SELECT DISTINCT ON (url_id) seen.* FROM seen, last_report
+    WHERE NOT is_current AND (last_report.at IS NULL OR last_classified_at <= last_report.at)
+    ORDER BY url_id, observed_at DESC
+)
 SELECT u.domain, page_key(COALESCE(cur.final_url, u.url)) AS addr, sr.text_hash, sr.text,
        cur.is_partisan AS partisan, cur.partisan_quote AS quote,
        prev.is_partisan AS prev_partisan, prev.partisan_quote AS prev_quote, psr.text AS prev_text
@@ -103,6 +115,7 @@ class Rate(TypedDict):
 class CycleStatus(TypedDict):
     this_run: dict[str, int]
     sentiment_runs: dict[str, int]
+    sentiment_failing: int
     newly_blocked_domains: list[str]
 
 
@@ -211,6 +224,8 @@ def summary_message(status: CycleStatus, rates: list[Rate], unfinished: bool) ->
         lines.append(f"Newly blocked: {', '.join(blocked[:10])}{more}")
     if unclassified:
         lines.append(f"Not classified: {unclassified}")
+    if failing := status["sentiment_failing"]:
+        lines.append(f"Set aside after repeated failures: {failing}")
     warn = (unfinished or pct_failed > ALERT_FAILED_PCT or t["newly_failed"] > ALERT_NEW_FAILURES
             or len(blocked) >= ALERT_NEW_BLOCKED or unclassified > ALERT_UNCLASSIFIED)
     return "Daily summary" + (": needs a look" if warn else ""), "\n".join(lines), "high" if warn else "low"
@@ -244,6 +259,33 @@ def unreported_cycle() -> datetime | None:
         conn.close()
 
 
+def close_cycle(complete: bool) -> None:
+    """Record how the current cycle ended. The site shows only complete ones."""
+    conn = connect()
+    try:
+        with conn, conn.cursor() as cur:
+            cur.execute("""
+                INSERT INTO cycles (cycle_started_at, started_by, finished_at, complete)
+                SELECT cycle_started_at, cycle_started_by, now(), %s FROM cycle_state
+                ON CONFLICT (cycle_started_at) DO UPDATE
+                    SET finished_at = EXCLUDED.finished_at, complete = EXCLUDED.complete
+                    WHERE cycles.finished_at IS NULL
+            """, (complete,))
+    finally:
+        conn.close()
+
+
+def last_finished() -> datetime | None:
+    conn = connect()
+    try:
+        with conn.cursor() as cur:
+            cur.execute("SELECT max(finished_at) FROM cycles")
+            row = cur.fetchone()
+            return row[0] if row else None
+    finally:
+        conn.close()
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--dry-run", action="store_true", help="Print the messages; send and record nothing")
@@ -267,8 +309,8 @@ def main() -> None:
             for title, body, priority in messages:
                 if args.dry_run:
                     print(f"[{priority}] {title}\n{body}\n")
-                else:
-                    notify(title, body, priority)
+                elif not notify(title, body, priority):
+                    sys.exit("the report could not be sent")
             if not args.dry_run:
                 cur.execute("UPDATE cycle_state SET reported_at = now()")
                 conn.commit()

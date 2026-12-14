@@ -67,7 +67,10 @@ def fetch_cisa_csv():
 def filter_rows(rows, domain_type, all_types):
     if all_types:
         return rows
-    return [r for r in rows if r.get("Domain type", "").strip() == domain_type]
+    kept = [r for r in rows if r.get("Domain type", "").strip() == domain_type]
+    if len(kept) < MIN_ROW_COUNT:
+        sys.exit(f"ERROR: only {len(kept)} rows have the type {domain_type!r}; CISA may have renamed it. Sync aborted")
+    return kept
 
 
 def sync(rows, db_url, dry_run, run_start):

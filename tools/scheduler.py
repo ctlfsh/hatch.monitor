@@ -1,14 +1,16 @@
+import json
 import os
 import subprocess
 import sys
 import time
 from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from typing import TypedDict
 
 import requests
 
-from cycle_report import unreported_cycle
+from cycle_report import close_cycle, last_finished, unreported_cycle
 from notify import log, notify
 
 SCHEDULE_HOUR = int(os.environ.get("SCHEDULE_HOUR", "13"))
@@ -20,12 +22,19 @@ HEALTHCHECK_PING_URL = os.environ.get("HEALTHCHECK_PING_URL")
 LLM_BASE_URL = os.environ.get("LLM_BASE_URL", "")
 STALL_MINUTES = int(os.environ.get("STALL_MINUTES", 45))
 CHECK_EVERY_SECONDS = int(os.environ.get("SCHEDULER_CHECK_SECONDS", 300))
+MIN_CYCLE_GAP = timedelta(hours=6)  # closer together can get us blocked; the coordinator refuses it too
+STEP_TIMEOUT_SECONDS = 1800
+SITE_DATA = Path(__file__).resolve().parent.parent / "web" / "site" / "data.json"
+SITE_MAX_AGE = timedelta(hours=36)
 
 
 def run_step(name: str, cmd: list[str]) -> bool:
     log(f"Running {name} ...")
     try:
-        result = subprocess.run(cmd, capture_output=True, text=True)
+        result = subprocess.run(cmd, capture_output=True, text=True, timeout=STEP_TIMEOUT_SECONDS)
+    except subprocess.TimeoutExpired:
+        notify(f"Step failed: {name}", f"Stopped after {STEP_TIMEOUT_SECONDS // 60} minutes.", "high", repeat=False)
+        return False
     except Exception as e:
         notify(f"Step failed: {name}", f"Could not start: {e}", "high", repeat=False)
         return False
@@ -43,7 +52,9 @@ def run_step(name: str, cmd: list[str]) -> bool:
 
 def start_cycle() -> None:
     log("Starting new scrape cycle ...")
-    params = {"started_by": "scheduler", "force": "true"}
+    params = {"started_by": "scheduler"}
+    if SCHEDULE_INTERVAL_HOURS:
+        params["force"] = "true"
     if CYCLE_URL_LIMIT:
         params["limit"] = CYCLE_URL_LIMIT
     resp = requests.post(
@@ -62,15 +73,23 @@ def report_cycle(*flags: str) -> bool:
     return run_step("cycle_report", [sys.executable, "tools/cycle_report.py", *flags])
 
 
-def update_site() -> None:
+def update_site() -> bool:
     """Missing traffic only leaves visits a day older, so the site is rebuilt either way."""
     run_step("fetch_traffic", [sys.executable, "tools/fetch_traffic.py"])
-    run_step("build_site", [sys.executable, "tools/build_site.py"])
+    return run_step("build_site", [sys.executable, "tools/build_site.py"])
 
 
-def daily_run() -> None:
+def site_built_at() -> datetime | None:
+    try:
+        return datetime.fromisoformat(json.loads(SITE_DATA.read_text())["built_at"])
+    except (OSError, ValueError, KeyError):
+        return None
+
+
+def daily_run(scraping_done: bool = False) -> None:
     ok = run_step("refresh_views", [sys.executable, "tools/refresh_views.py"])
     if unreported_cycle() is not None:
+        close_cycle(complete=scraping_done)
         report_cycle("--unfinished")
     ok = run_step("sync_urls", [sys.executable, "tools/sync_urls.py"]) and ok
     try:
@@ -90,6 +109,19 @@ def daily_run() -> None:
 def most_recent_target(now: datetime) -> datetime:
     t = now.replace(hour=SCHEDULE_HOUR, minute=0, second=0, microsecond=0)
     return t if now >= t else t - timedelta(days=1)
+
+
+def utc_now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def scan_is_due(now: datetime, last: datetime | None) -> bool:
+    """The day's scan hasn't run, counting one started by hand shortly before it. Catching up late is
+    skipped when the next scan is close: the gap keeps the sites from blocking us."""
+    if last is None:
+        return True
+    target = most_recent_target(now)
+    return last < target - MIN_CYCLE_GAP and target + timedelta(days=1) - now >= MIN_CYCLE_GAP
 
 
 class PublicStatus(TypedDict):
@@ -139,10 +171,12 @@ class CycleMonitor:
         stalled = max(1, STALL_MINUTES * 60 // CHECK_EVERY_SECONDS)
         self.scraping = Watch("Scraping has stalled", stalled)
         self.sentiment = Watch("Sentiment analysis has stalled", stalled)
+        self.site = Watch("The site is out of date", 1)
         self.last_scrape: str | None = None
         self.last_sentiment_total = -1
         self.idle_checks = 0
         self.report_failures: dict[datetime, int] = {}
+        self.build_failures = 0
 
     def check(self, s: PublicStatus) -> None:
         awaiting, unclassified = s["urls_awaiting"], s["sentiment_runs"]["unclassified"]
@@ -156,6 +190,8 @@ class CycleMonitor:
                     + model_server_note())
         self.last_scrape, self.last_sentiment_total = s["last_scrape_at"], total
 
+        self.keep_site_current()
+
         done = awaiting == 0 and unclassified == 0 and s["jobs"]["in_progress"] == 0
         self.idle_checks = self.idle_checks + 1 if done else 0
         cycle = unreported_cycle()
@@ -163,10 +199,24 @@ class CycleMonitor:
             return
         if self.idle_checks >= 2 and self.report_failures.get(cycle, 0) < 3:
             log("Cycle finished; reporting")
-            if run_step("refresh_views", [sys.executable, "tools/refresh_views.py"]) and report_cycle():
-                update_site()
-            else:
+            close_cycle(complete=True)
+            if not (run_step("refresh_views", [sys.executable, "tools/refresh_views.py"]) and report_cycle()):
                 self.report_failures[cycle] = self.report_failures.get(cycle, 0) + 1
+            self.keep_site_current()
+
+    def keep_site_current(self) -> None:
+        """Rebuild whenever a cycle ended after the last build: also after a failed report, a failed build,
+        a restart, or a cycle that was cut short. After 3 failures, only once an hour."""
+        built, finished = site_built_at(), last_finished()
+        if finished is not None and (built is None or built < finished):
+            if self.build_failures < 3 or self.build_failures % (3600 // CHECK_EVERY_SECONDS) == 0:
+                run_step("refresh_views", [sys.executable, "tools/refresh_views.py"])
+                self.build_failures = 0 if update_site() else self.build_failures + 1
+            else:
+                self.build_failures += 1
+        built = site_built_at()
+        self.site.update(built is None or utc_now() - built > SITE_MAX_AGE,
+                         lambda: f"It was last rebuilt {built:%b %d, %H:%M} UTC." if built else "It was never built.")
 
 
 def main() -> None:
@@ -183,7 +233,7 @@ def main() -> None:
     coordinator = Watch("Coordinator is down", 3)
     monitor = CycleMonitor()
     while True:
-        now = datetime.now(timezone.utc)
+        now = utc_now()
         target = most_recent_target(now)
         try:
             status = public_status()
@@ -196,10 +246,10 @@ def main() -> None:
         started = status["cycle_started_at"]
         last = datetime.fromisoformat(started) if started else None
         try:
-            if last is None or last < target:
+            if scan_is_due(now, last):
                 late = (now - target).total_seconds() / 60
                 log(f"=== Daily run starting (scheduled {target.isoformat()}, {late:.0f} min late) ===")
-                daily_run()
+                daily_run(scraping_done=status["urls_awaiting"] == 0)
             else:
                 monitor.check(status)
         except Exception as e:
