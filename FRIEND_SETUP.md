@@ -1,6 +1,6 @@
 # Sentimentor Worker Setup
 
-> **Not ready to hand out yet:** give a friend a `scraper`-role key only (bugfixes-updates-dec.md §5.1); finish `external-api.md` before sending this.
+> **Not ready to hand out yet:** the coordinator has no public address yet. Give a friend a `scraper`-role key only.
 
 You need: Docker installed. Nothing else.
 

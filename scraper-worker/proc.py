@@ -3,7 +3,6 @@
 Reads the result queue BEFORE joining. Joining first deadlocks whenever the
 child's payload exceeds the OS pipe buffer (~64 KB): the child can't exit
 until its queue feeder thread flushes, and nothing reads the pipe.
-See bugfixes-updates-dec.md §2.1.
 """
 import multiprocessing
 import os

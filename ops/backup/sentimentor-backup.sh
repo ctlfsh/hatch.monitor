@@ -1,6 +1,5 @@
 #!/bin/bash
 # Sentimentor v2 PostgreSQL backup: pg_dump → gzip → verify → optional rsync to epee01.
-# Implements feature-backups.md with the amendments in bugfixes-updates-dec.md §6.3.
 # Every setting can be overridden from the environment (systemd: EnvironmentFile=/etc/sentimentor-backup.env).
 set -euo pipefail
 

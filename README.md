@@ -62,8 +62,6 @@ cd sentiment-worker && .venv/bin/python -m pytest tests -q    # Python 3.12
 | Doc | What |
 |---|---|
 | [`deploy.md`](deploy.md) | Install, run and operate the stack |
-| [`research-dec.md`](research-dec.md) | How the system works (Dec 2026) |
-| [`bugfixes-updates-dec.md`](bugfixes-updates-dec.md) | Dec 2026 fixes and the deploy runbook |
-| [`external-api.md`](external-api.md), [`FRIEND_SETUP.md`](FRIEND_SETUP.md) | Running workers outside nalu01 |
-| [`feature-backups.md`](feature-backups.md) | Backup design and restore procedure |
-| `phase*.md`, `feature-*.md`, `bugfix-*.md` | Earlier plans and their history |
+| [`ops/backup/README.md`](ops/backup/README.md) | Backups and restoring |
+| [`db/migrations/README.md`](db/migrations/README.md) | Changing the database schema |
+| [`FRIEND_SETUP.md`](FRIEND_SETUP.md) | Running a worker on another machine |
