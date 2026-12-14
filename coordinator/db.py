@@ -78,6 +78,8 @@ async def start_cycle(
                     SET cycle_started_at = now(), cycle_started_by = EXCLUDED.cycle_started_by
                 RETURNING cycle_started_at
             """, started_by)
+            await conn.execute("INSERT INTO cycles (cycle_started_at, started_by) VALUES ($1, $2)",
+                               row['cycle_started_at'], started_by)
 
             return count, len(paused), row['cycle_started_at']
 
@@ -222,20 +224,23 @@ async def complete_job(
 
 
 async def reclaim_timed_out_jobs(pool: asyncpg.Pool, timeout_seconds: int = 300) -> int:
+    """Each lost job leaves an error row, so a URL whose results never arrive still counts as failed."""
     async with pool.acquire() as conn:
-        # Atomically delete timed-out in_progress jobs and increment scrape_attempts on their URLs.
-        result = await conn.execute("""
-            WITH timed_out AS (
+        async with conn.transaction():
+            lost = await conn.fetch("""
                 DELETE FROM jobs
-                WHERE status = 'in_progress'
-                  AND claimed_at < now() - make_interval(secs => $1)
-                RETURNING url_id
-            )
-            UPDATE urls SET scrape_attempts = scrape_attempts + 1
-            WHERE id IN (SELECT url_id FROM timed_out)
-        """, float(timeout_seconds))
-        count = int(result.split()[-1])
-        return count
+                WHERE status = 'in_progress' AND claimed_at < now() - make_interval(secs => $1)
+                RETURNING url_id, claimed_by
+            """, float(timeout_seconds))
+            await conn.execute("""
+                INSERT INTO scrape_results (url_id, scraped_at, status_code, word_count, error, scraped_by, cycle_started_at)
+                SELECT t.url_id, now(), 0, 0, 'no result from the worker', t.claimed_by,
+                       (SELECT cycle_started_at FROM cycle_state WHERE id = 1)
+                FROM unnest($1::int[], $2::text[]) AS t(url_id, claimed_by)
+            """, [r["url_id"] for r in lost], [r["claimed_by"] for r in lost])
+            await conn.execute("UPDATE urls SET scrape_attempts = scrape_attempts + 1 WHERE id = ANY($1::int[])",
+                               [r["url_id"] for r in lost])
+            return len(lost)
 
 
 CONTENT_KINDS = ("content", "blocked", "error", "maintenance", "login", "archived", "placeholder", "empty")
@@ -246,11 +251,8 @@ def latest_check_kind(scrape_result_col: str) -> str:
                 ORDER BY cc.created_at DESC, cc.id DESC LIMIT 1)"""
 
 
-UNCLASSIFIED_WHERE = f"""
-    sr.text_hash IS NOT NULL
-    AND sr.status_code = 200
-    AND sr.word_count >= 50
-    AND COALESCE({latest_check_kind("sr.id")}, 'content') = 'content'
+UNCLASSIFIED_WHERE = """
+    sr.id IN (SELECT scrape_result_id FROM v_labelable_scrapes)
     AND NOT EXISTS (SELECT 1 FROM sentiment_runs sn
                     WHERE sn.scrape_result_id = sr.id AND sn.model = $1 AND sn.prompt_version = $2)
 """
@@ -293,7 +295,7 @@ async def get_unchecked_scrapes(
             FROM scrape_results sr
             JOIN urls u ON u.id = sr.url_id
             WHERE sr.text_hash IS NOT NULL
-              AND sr.status_code = 200
+              AND sr.status_code BETWEEN 200 AND 399
               AND COALESCE({latest_check_kind("sr.id")}, '') <> 'content'
               AND NOT EXISTS (SELECT 1 FROM content_checks cc
                               WHERE cc.scrape_result_id = sr.id AND cc.model = $1 AND cc.check_version = $2)
