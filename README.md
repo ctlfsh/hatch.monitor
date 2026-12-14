@@ -65,7 +65,7 @@ docker compose up -d
 ## Tests
 
 ```bash
-cd scraper-worker && .venv/bin/python -m pytest tests -q      # Python 3.10, as in the Playwright image
+cd scraper-worker && .venv/bin/python -m pytest tests -q      # Python 3.12
 cd sentiment-worker && .venv/bin/python -m pytest tests -q    # Python 3.12
 ```
 

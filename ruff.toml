@@ -1,8 +1,5 @@
 line-length = 120
 target-version = "py312"
 
-[per-file-target-version]
-"scraper-worker/**" = "py310"
-
 [lint]
 select = ["E4", "E7", "E9", "F"]

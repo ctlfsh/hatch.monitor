@@ -1,5 +1,8 @@
-from proc import classify_outcome, clean_final_url, is_browser_error_url, no_website_error, run_in_subprocess, should_try_www, www_url
-from tests.helpers import exit_silently, put_payload, sleep_forever
+import re
+from pathlib import Path
+
+from proc import classify_outcome, clean_final_url, is_browser_error_url, is_private_address, no_website_error, run_in_subprocess, should_try_www, www_url
+from tests.helpers import die_while_writing, exit_silently, finish_then_hang, put_payload, sleep_forever
 
 
 def test_large_payload_does_not_hang():
@@ -16,8 +19,14 @@ def test_timeout_kills_child():
 
 
 def test_no_result():
-    _, outcome, _, _ = run_in_subprocess(exit_silently, (), timeout=5)
-    assert outcome == "no_result"
+    for child in (exit_silently, die_while_writing):
+        res, outcome, _, elapsed = run_in_subprocess(child, (), timeout=10)
+        assert (res, outcome) == (None, "no_result") and elapsed < 5
+
+
+def test_a_result_counts_even_if_the_browser_then_hangs():
+    res, outcome, _, _ = run_in_subprocess(finish_then_hang, (), timeout=3)
+    assert outcome == "ok" and res == {"html": "xxxxx"}
 
 
 def test_classify():
@@ -66,3 +75,15 @@ def test_clean_final_url():
     assert clean_final_url("https://home.treasury.gov/") == "https://home.treasury.gov/"
     assert clean_final_url("about:blank") is None
     assert len(clean_final_url("https://x.gov/?t=" + "a" * 5000) or "") == 2000
+
+
+def test_private_addresses():
+    assert all(is_private_address(a) for a in ("127.0.0.1", "192.168.1.5", "172.18.0.2", "100.101.102.103", "::1", "fe80::1%en0"))
+    assert not any(is_private_address(a) for a in ("23.1.2.3", "2600:1406::1"))
+
+
+def test_browser_image_and_package_match():
+    root = Path(__file__).resolve().parents[1]
+    image = re.search(r"playwright/python:v([\d.]+)-", (root / "Dockerfile").read_text())
+    package = re.search(r"^playwright==([\d.]+)$", (root / "requirements.txt").read_text(), re.M)
+    assert image and package and image[1] == package[1]
