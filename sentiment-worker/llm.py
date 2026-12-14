@@ -359,7 +359,12 @@ class LLMContentError(Exception):
     """This chunk can't be classified (400, unparseable/invalid reply). Record against the item."""
 
 
+class LLMRejectedError(LLMContentError):
+    """HTTP 400: this text was refused, or the server refuses everything. Ask answers() which."""
+
+
 NO_RETRY_SYSTEM = {401, 402, 403}
+MAX_TIMEOUTS = 2
 
 
 class LLMClient:
@@ -436,8 +441,9 @@ class LLMClient:
 
         backoff = 5
         last_err: Exception | None = None
-        parse_failures = 0
+        parse_failures = timeouts = tries = 0
         for attempt in range(self.max_retries + 1):
+            tries += 1
             try:
                 resp = requests.post(
                     f"{self.base_url}/chat/completions",
@@ -447,13 +453,16 @@ class LLMClient:
                 )
             except requests.RequestException as e:
                 last_err = e
+                timeouts += isinstance(e, requests.Timeout)
+                if timeouts >= MAX_TIMEOUTS:
+                    break
             else:
                 if resp.status_code in NO_RETRY_SYSTEM:
                     raise LLMSystemError(f"HTTP {resp.status_code}: {resp.text[:200]}")
                 if resp.status_code == 400 and "no model loaded" in resp.text.lower():
                     raise LLMSystemError(f"HTTP 400: {resp.text[:200]}")
                 if resp.status_code == 400:
-                    raise LLMContentError(f"HTTP 400: {resp.text[:200]}")
+                    raise LLMRejectedError(f"HTTP 400: {resp.text[:200]}")
                 if resp.status_code == 429:
                     retry_after = _retry_after_seconds(resp, backoff)
                     log.warning("429 rate limited — retrying in %ds", retry_after)
@@ -481,7 +490,18 @@ class LLMClient:
                 time.sleep(backoff)
                 backoff = min(backoff * 2, 60)
 
-        raise LLMSystemError(f"LLM failed after {self.max_retries + 1} attempts: {last_err}")
+        raise LLMSystemError(f"LLM failed after {tries} attempts: {last_err}")
+
+    def answers(self) -> bool:
+        """Whether the server answers a tiny request: tells one bad page from a server that is down."""
+        try:
+            resp = requests.post(
+                f"{self.base_url}/chat/completions",
+                json={"model": self.model, "messages": [{"role": "user", "content": "Reply with OK."}], "max_tokens": 16},
+                headers=self._headers(), timeout=60)
+        except requests.RequestException:
+            return False
+        return resp.status_code == 200
 
     def _parse(self, raw: str) -> ClassificationResult:
         try:
@@ -535,6 +555,16 @@ def _parse_extract(raw: str) -> list[Finding]:
     if not isinstance(data, dict):
         raise LLMContentError(f"reply is not a JSON object: {raw[:200]!r}")
     return _parse_findings(data.get("findings"))
+
+
+def checked_quote(chunk: str, r: ClassificationResult) -> str | None:
+    """The flagged quote if it is in the text, else the first flagged phrase that is: extract() checked those."""
+    if r.partisan_quote and _norm_quote(r.partisan_quote) in _norm_quote(sanitize_text(chunk, max_chars=len(chunk))):
+        return r.partisan_quote
+    found = r.findings or []
+    if r.label == "partisan":
+        found = [f for f in found if f.type not in PROMOTIONAL_FINDING_TYPES]
+    return found[0].quote if found else None
 
 
 def _norm_quote(s: str) -> str:

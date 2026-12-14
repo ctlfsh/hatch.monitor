@@ -1,7 +1,8 @@
 import pytest
 
 import worker
-from llm import ClassificationResult, ContentCheckResult, Finding, LLMClient, LLMContentError, LLMSystemError
+from llm import (ClassificationResult, ContentCheckResult, Finding, LLMClient, LLMContentError, LLMRejectedError,
+                 LLMSystemError, checked_quote)
 
 ITEM: dict[str, object] = {"scrape_result_id": 7, "url": "https://x.gov", "text": "word " * 2000}
 
@@ -11,6 +12,10 @@ class FakeLLM(LLMClient):
         super().__init__("openrouter", "m", "k", "http://x")
         self.outcomes = outcomes
         self.calls = 0
+        self.up = False
+
+    def answers(self) -> bool:
+        return self.up
 
     def classify(self, chunk: str) -> ClassificationResult:
         o = self.outcomes[min(self.calls, len(self.outcomes) - 1)]
@@ -152,3 +157,57 @@ def test_chunk_payload_includes_findings_only_when_present():
     r = ClassificationResult(label="partisan", score=1.0, rationale="r", partisan_quote="q",
                              findings=[Finding(quote="q", type="slogan")])
     assert worker.chunk_payload(2, r)["findings"] == [{"quote": "q", "type": "slogan"}]
+
+
+def test_a_page_that_always_times_out_is_recorded_if_the_server_is_up(sink: dict[str, list[object]]):
+    llm = FakeLLM([LLMSystemError("timed out")])
+    assert worker.process_item(ITEM, llm, "m", "v1", 4000) == "system_error" and sink["failures"] == []
+    llm.up = True
+    assert worker.process_item(ITEM, llm, "m", "v1", 4000) == "failed" and len(sink["failures"]) == 1
+
+
+def test_a_server_that_refuses_everything_is_not_blamed_on_the_page(sink: dict[str, list[object]]):
+    llm = FakeLLM([LLMRejectedError("HTTP 400: The model has crashed")])
+    assert worker.process_item(ITEM, llm, "m", "v1", 4000) == "system_error" and sink["failures"] == []
+    llm.up = True
+    assert worker.process_item(ITEM, llm, "m", "v1", 4000) == "failed"
+
+
+def test_one_bad_page_does_not_lose_the_other_checks(monkeypatch: pytest.MonkeyPatch):
+    posted: list[list[dict[str, object]]] = []
+
+    def post(payload: dict[str, object]) -> dict[str, object]:
+        checks = payload["checks"]
+        assert isinstance(checks, list)
+        posted.append(checks)
+        return {"inserted": len(checks)}
+
+    class Checks(FakeLLM):
+        def check(self, text: str) -> ContentCheckResult:
+            if text == "bad":
+                raise LLMSystemError("timed out")
+            return ContentCheckResult("error", "r")
+
+    monkeypatch.setattr(worker, "post_check_batch", post)
+    batch: list[dict[str, object]] = [{"scrape_result_id": i, "text": t} for i, t in enumerate(["a", "bad", "c"])]
+    llm = Checks([])
+    assert worker.check_items(batch, llm, "m", "c2") == "system_error"
+    assert [c["kind"] for c in posted.pop()] == ["error"]
+    llm.up = True
+    assert worker.check_items(batch, llm, "m", "c2") == "ok"
+    assert [c["kind"] for c in posted.pop()] == ["error", "content", "error"]
+
+
+def test_a_quote_that_is_not_on_the_page_is_replaced():
+    chunk = "Thanks to the Secretary. Democrats have\nshut down the government."
+    praise, blame = Finding("Thanks to the Secretary", "praise"), Finding("Democrats have shut down", "party")
+
+    def quote(q: str, label: str, findings: list[Finding] | None) -> str | None:
+        return checked_quote(chunk, ClassificationResult(label, 1.0, "r", q, findings))
+
+    assert quote("Democrats have shut down the government", "partisan", [blame]) == \
+        "Democrats have shut down the government"
+    assert quote("The Democrats closed the government", "partisan", [praise, blame]) == "Democrats have shut down"
+    assert quote("The Democrats closed the government", "partisan", [praise]) is None
+    assert quote("Many thanks", "neutral", [praise]) == "Thanks to the Secretary"
+    assert quote("made up", "partisan", None) is None
