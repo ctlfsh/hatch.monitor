@@ -55,7 +55,8 @@ seen AS (
       AND NOT EXISTS (SELECT 1 FROM v_noncontent_scrapes n WHERE n.scrape_result_id = o.scrape_result_id)
 ),
 -- When the cycle before this one was reported. Without labels of this prompt version by then, nothing was.
-last_report AS (
+-- MATERIALIZED: otherwise Postgres works it out again for every earlier sighting, which takes minutes.
+last_report AS MATERIALIZED (
     SELECT max(finished_at) AS at FROM cycles, target t
     WHERE cycle_started_at < %(cycle)s
       AND finished_at > (SELECT min(sn.created_at) FROM sentiment_runs sn
