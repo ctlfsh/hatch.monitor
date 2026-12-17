@@ -23,6 +23,7 @@ import psycopg2.extras
 
 from cycle_report import connect, contains
 from pages import main_domain, page_groups
+from slogans import SUFFIX, Hit, rationale
 
 ROOT = Path(__file__).resolve().parent.parent
 ARCHIVE = Path(__file__).resolve().parent / "data" / "v1_archive.json"
@@ -349,13 +350,26 @@ def same_addresses(snaps: list[Snapshot]) -> dict[str, object] | None:
             "added": len(added), "added_partisan": sum(after[d] for d in added)}
 
 
+def count_slogan(text: dict) -> None:
+    """What slogans.with_slogans does to a live page, for an archived text packed with its slogan."""
+    if "slogan" not in text:
+        return
+    hit = Hit(**text["slogan"])
+    text["types"] = sorted({*text["types"], "slogan"})
+    if not text["partisan"]:
+        text |= {"partisan": True, "quote": hit.quote, "rationale": rationale(hit)}
+
+
 def load_archive(model: str, prompt_version: str, categories: dict[str, str]) -> tuple[list[Snapshot], dict[str, str]]:
     """The snapshots, and for each text the flagged quotes it shares with another version of its page."""
     data = json.loads(ARCHIVE.read_text(encoding="utf-8"))
-    if (data["model"], data["prompt_version"]) != (model, prompt_version):
+    if (data["model"], data["prompt_version"]) != (model, prompt_version.removesuffix(SUFFIX)):
         sys.exit(f"ERROR: the v1 archive is labelled with {data['prompt_version']}, the live data with "
                  f"{prompt_version}. Relabel and repack it (sentiment-worker/relabel_archive.py, tools/pack_archive.py).")
     texts = data["texts"]
+    if prompt_version.endswith(SUFFIX):
+        for t in texts.values():
+            count_slogan(t)
     snaps = [Snapshot(date.fromisoformat(s["date"]), s["label"], False,
                       [Site(domain, domain, h, texts[h]["partisan"], texts[h].get("quote") or "",
                             texts[h].get("rationale") or "", texts[h]["types"], categories.get(domain, "agency"), texts[h].get("blame", ""),

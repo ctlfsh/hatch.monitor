@@ -4,8 +4,11 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from build_site import Site, Snapshot, Traffic, build, group_sites, largest_landing, partisan_days, traffic_host  # noqa: E402
+from build_site import (Site, Snapshot, Traffic, build, group_sites, largest_landing, load_archive,  # noqa: E402
+                        partisan_days, traffic_host)
 from fetch_traffic import looks_complete  # noqa: E402
+
+MODEL, BASE = "unsloth/Qwen4-35B-A3B-GGUF", "v3+think+x5"
 
 
 def site(domain: str, partisan: bool, *, addr: str = "", text: str = "", category: str = "agency") -> Site:
@@ -117,3 +120,12 @@ def test_a_day_still_filling_up_is_not_complete():
     assert looks_complete(3600, 4600)
     assert not looks_complete(1815, 4600)
     assert not looks_complete(0, None)
+
+
+def test_the_archive_counts_slogans_only_for_a_version_that_does():
+    def partisan(version: str) -> int:
+        return sum(s.partisan for snap in load_archive(MODEL, version, {})[0] for s in snap.sites)
+
+    assert partisan(f"{BASE}+s1") > partisan(BASE)
+    flagged = [s for snap in load_archive(MODEL, f"{BASE}+s1", {})[0] for s in snap.sites if s.partisan]
+    assert all(s.types for s in flagged if s.rationale.startswith("Uses a campaign slogan"))

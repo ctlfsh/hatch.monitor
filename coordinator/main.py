@@ -42,15 +42,16 @@ KEYS_FILE = Path(os.environ.get("KEYS_FILE", "/app/keys.json"))
 VALID_ROLES = {"admin", "scraper", "sentiment"}
 
 
-def stored_prompt_version(prompt_version: str, thinking: str, findings_version: str) -> str:
+def stored_prompt_version(prompt_version: str, thinking: str, findings_version: str, slogans_version: str = "") -> str:
     """The version the sentiment worker reports with these settings (reported_prompt_version in its worker.py)."""
     v = f"{prompt_version}+think" if thinking.strip().lower() in {"on", "true", "1"} else prompt_version
-    f = findings_version.strip()
-    return v if f.lower() in {"", "off"} else f"{v}+{f}"
+    added = (part.strip() for part in (findings_version, slogans_version))
+    return "+".join([v, *(part for part in added if part.lower() not in {"", "off"})])
 
 
 SENTIMENT_VERSION = stored_prompt_version(os.environ.get("PROMPT_VERSION", "v1"), os.environ.get("LLM_THINKING", ""),
-                                          os.environ.get("FINDINGS_VERSION", "off"))
+                                          os.environ.get("FINDINGS_VERSION", "off"),
+                                          os.environ.get("SLOGANS_VERSION", "off"))
 
 
 @dataclass(frozen=True)

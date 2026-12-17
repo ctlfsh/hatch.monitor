@@ -11,8 +11,9 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+import apply_slogans  # noqa: E402
 import cycle_report  # noqa: E402
-from build_site import ROWS, UNLABELLED  # noqa: E402
+from build_site import LIVE_VERSION, ROWS, UNLABELLED  # noqa: E402
 
 URL = os.environ.get("TEST_DATABASE_URL", "")
 pytestmark = pytest.mark.skipif(not URL, reason="TEST_DATABASE_URL is not set")
@@ -127,3 +128,27 @@ def test_only_plain_reminders_to_vote_are_not_partisan(db: Db, quote: str | None
     db.cur.execute("SELECT is_voting_reminder(%s) AS r", (quote,))
     row = db.cur.fetchone()
     assert row is not None and row["r"] is reminder
+
+
+def test_labels_are_copied_with_slogans_counted(db: Db):
+    texts = {"a.gov": "The MAHA Report", "b.gov": "Plain news", "c.gov": "America First", "d.gov": "The MAHA Plan"}
+    sids = {d: db.page(db.url(d), DAY, t) for d, t in texts.items()}
+    for domain in ("a.gov", "b.gov", "d.gov"):
+        db.label(sids[domain], "neutral", DAY)
+    db.label(sids["c.gov"], "partisan", DAY)
+    db.cur.execute("UPDATE sentiment_runs SET label_override = true WHERE scrape_result_id = %s", (sids["d.gov"],))
+
+    assert apply_slogans.apply(db.conn, "v", dry_run=True) == (4, ["a.gov"], 0)
+    db.cur.execute("SELECT count(*) AS n FROM sentiment_runs")
+    assert db.cur.fetchone() == {"n": 4}
+
+    assert apply_slogans.apply(db.conn, "v", dry_run=False) == (4, ["a.gov"], 0)
+    assert apply_slogans.apply(db.conn, "v", dry_run=False) == (0, [], 0)
+    db.cur.execute("SELECT u.domain, c.is_partisan, c.partisan_quote, c.last_classified_at - %s < interval '1 ms' AS kept "
+                   "FROM v_complete_classifications c JOIN scrape_results sr ON sr.id = c.scrape_result_id "
+                   "JOIN urls u ON u.id = sr.url_id WHERE c.prompt_version = 'v+s1' ORDER BY 1", (DAY,))
+    assert [tuple(r.values()) for r in db.cur.fetchall()] == [
+        ("a.gov", True, "The MAHA Report", True), ("b.gov", False, "q", True),
+        ("c.gov", True, "q", True), ("d.gov", False, "q", True)]
+    db.cur.execute(LIVE_VERSION)
+    assert db.cur.fetchone() == {"model": "m", "prompt_version": "v+s1"}

@@ -93,10 +93,11 @@ def test_stored_version_matches_the_worker() -> None:
     path = Path(__file__).resolve().parents[2] / "sentiment-worker" / "worker.py"
     node = next(n for n in ast.parse(path.read_text()).body
                 if isinstance(n, ast.FunctionDef) and n.name == "reported_prompt_version")
-    scope: dict[str, object] = {}
+    scope: dict[str, object] = {"SLOGANS": "s1"}
     exec(compile(ast.Module(body=[node], type_ignores=[]), "worker", "exec"), scope)
     worker_version = scope["reported_prompt_version"]
     assert callable(worker_version)
     for thinking, flag in (("on", True), ("off", False), ("", None)):
         for findings, name in (("x5", "x5"), ("off", None)):
-            assert main.stored_prompt_version("v3", thinking, findings) == worker_version("v3", flag, name)
+            for slogans, on in (("s1", True), ("off", False), ("", False)):
+                assert main.stored_prompt_version("v3", thinking, findings, slogans) == worker_version("v3", flag, name, on)

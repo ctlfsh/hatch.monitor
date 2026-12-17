@@ -129,6 +129,7 @@ def test_reported_prompt_version():
     assert worker.reported_prompt_version("v2", False) == "v2"
     assert worker.reported_prompt_version("v2", True) == "v2+think"
     assert worker.reported_prompt_version("v2", True, "x1") == "v2+think+x1"
+    assert worker.reported_prompt_version("v2", True, "x1", True) == "v2+think+x1+s1"
 
 
 def test_findings_only_extracted_for_flagged_chunks(sink: dict[str, list[object]]):
@@ -152,11 +153,26 @@ def test_findings_only_extracted_for_flagged_chunks(sink: dict[str, list[object]
                                                           [{"quote": "q", "type": "praise"}]]
 
 
-def test_chunk_payload_includes_findings_only_when_present():
-    assert "findings" not in worker.chunk_payload(0, NEUTRAL)
+def test_chunk_label_carries_findings():
+    assert worker.chunk_label(NEUTRAL)["findings"] is None
     r = ClassificationResult(label="partisan", score=1.0, rationale="r", partisan_quote="q",
                              findings=[Finding(quote="q", type="slogan")])
-    assert worker.chunk_payload(2, r)["findings"] == [{"quote": "q", "type": "slogan"}]
+    assert worker.chunk_label(r)["findings"] == [{"quote": "q", "type": "slogan"}]
+
+
+@pytest.mark.parametrize("on, label", [(True, "partisan"), (False, "neutral")])
+def test_slogans_count_only_when_turned_on(sink: dict[str, list[object]], on: bool, label: str):
+    item = ITEM | {"text": "HHS Launches MAHA Action Plan"}
+    assert worker.process_item(item, FakeLLM([NEUTRAL]), "m", "v", 4000, slogans_on=on) == "ok"
+    (payload,) = sink["batches"]
+    assert isinstance(payload, dict)
+    assert [c["label"] for c in payload["chunks"]] == [label]
+
+
+def test_parse_slogans():
+    assert worker.parse_slogans("s1") and not worker.parse_slogans("off") and not worker.parse_slogans("")
+    with pytest.raises(SystemExit):
+        worker.parse_slogans("s9")
 
 
 def test_a_page_that_always_times_out_is_recorded_if_the_server_is_up(sink: dict[str, list[object]]):
