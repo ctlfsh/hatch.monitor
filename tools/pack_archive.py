@@ -16,6 +16,7 @@ from collections import defaultdict
 from pathlib import Path
 
 from cycle_report import contains
+from slogans import slogan_hits
 
 OUT = Path(__file__).parent / "data" / "v1_archive.json"
 MIN_WORDS = 50
@@ -90,6 +91,8 @@ def main() -> None:
                     texts[text_hash]["same_page"] = same
                 if blame := BLAME.search(text):
                     texts[text_hash]["blame"] = " ".join(blame.group().split())
+                if hits := slogan_hits([text])[0]:
+                    texts[text_hash]["slogan"] = hits[0]._asdict()
                 if partisan:
                     texts[text_hash] |= {"quote": label["partisan_quote"], "rationale": label["rationale"]}
     # build_site.py has no archive texts, so note here which flagged quotes are also on a page's other versions.

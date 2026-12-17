@@ -752,6 +752,14 @@
         (<em>Presidential branding</em>), do not make a page partisan by themselves, but they are included in the
         <em>Kinds of language</em> chart.
       </p>
+      <p id="method-slogans" style="display:none">
+        <strong>Campaign slogans</strong> are found with a fixed list, not left to the model, so the same words always count the
+        same way. The list has slogans of Donald Trump, Robert F. Kennedy Jr., Joe Biden, Barack Obama and Kamala Harris, for
+        example &ldquo;America First&rdquo;, &ldquo;Make America Healthy Again&rdquo; (or &ldquo;MAHA&rdquo;) and &ldquo;Build Back
+        Better&rdquo;. A slogan counts even inside the official name of a program, but not inside the name of an outside
+        organization. The list was added in December 2026 and applied to every earlier day as well, so figures published here before
+        then were lower.
+      </p>
       <p>
         <strong>Social media feeds</strong> that an agency shows on its homepage count as part of the page, so a post can make the
         page partisan, and the label can change as posts come and go. Feeds embedded in a separate frame, as some
@@ -1431,6 +1439,7 @@ function comparisonNote() {
 function renderMethod() {
   document.getElementById('method-model').textContent = site.model;
   document.getElementById('method-prompt').textContent = site.prompt_version;
+  document.getElementById('method-slogans').style.display = /\+s\d+$/.test(site.prompt_version) ? '' : 'none';
   const landing = site.largest_landing;
   if (landing && landing.addresses > 1) {
     document.getElementById('method-landing').textContent =

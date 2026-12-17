@@ -10,6 +10,8 @@ from dotenv import load_dotenv
 
 from llm import (ClassificationResult, ContentCheckResult, LLMClient, LLMContentError, LLMRejectedError, LLMSystemError,
                  checked_quote, chunk_text)
+from slogans import VERSION as SLOGANS
+from slogans import ChunkLabel, slogan_hits, with_slogans
 
 load_dotenv()
 
@@ -166,18 +168,24 @@ def check_items(batch: list[dict[str, object]], llm: LLMClient, model: str, chec
     return "system_error" if outage else "ok"
 
 
-def chunk_payload(i: int, r: ClassificationResult) -> dict[str, object]:
-    chunk: dict[str, object] = {"chunk_index": i, "label": r.label, "score": r.score,
-                                "rationale": r.rationale, "partisan_quote": r.partisan_quote}
-    if r.findings is not None:
-        chunk["findings"] = [{"quote": f.quote, "type": f.type} for f in r.findings]
-    return chunk
+def chunk_label(r: ClassificationResult) -> ChunkLabel:
+    return {"label": r.label, "score": r.score, "rationale": r.rationale, "partisan_quote": r.partisan_quote,
+            "findings": None if r.findings is None else [{"quote": f.quote, "type": f.type} for f in r.findings]}
 
 
-def reported_prompt_version(prompt_version: str, thinking: bool | None, findings_version: str | None = None) -> str:
-    """Thinking and findings extraction change what is stored, so each mode gets its own version."""
+def parse_slogans(value: str) -> bool:
+    v = value.strip().lower()
+    if v not in {"", "off", SLOGANS}:
+        sys.exit(f"ERROR: SLOGANS_VERSION must be off or {SLOGANS}, got {value!r}")
+    return v == SLOGANS
+
+
+def reported_prompt_version(prompt_version: str, thinking: bool | None, findings_version: str | None = None,
+                            slogans_on: bool = False) -> str:
+    """Thinking, findings extraction and the slogan list change what is stored, so each mode gets its own version."""
     v = f"{prompt_version}+think" if thinking else prompt_version
-    return f"{v}+{findings_version}" if findings_version else v
+    v = f"{v}+{findings_version}" if findings_version else v
+    return f"{v}+{SLOGANS}" if slogans_on else v
 
 
 def with_findings(chunk: str, r: ClassificationResult, llm: LLMClient) -> ClassificationResult:
@@ -190,7 +198,7 @@ def with_findings(chunk: str, r: ClassificationResult, llm: LLMClient) -> Classi
 
 
 def process_item(item: dict[str, object], llm: LLMClient, model: str, prompt_version: str,
-                 chunk_chars: int, findings_on: bool = False) -> str:
+                 chunk_chars: int, findings_on: bool = False, slogans_on: bool = False) -> str:
     """Classify every chunk, then store them in one POST. Returns
     "ok" | "failed" (recorded against the item) | "system_error" (not the item's fault) | "post_error"."""
     raw_id = item["scrape_result_id"]
@@ -217,11 +225,14 @@ def process_item(item: dict[str, object], llm: LLMClient, model: str, prompt_ver
         report_failure(scrape_result_id, model, prompt_version, str(e))
         return "failed"
 
+    labels = [chunk_label(r) for r in results]
+    if slogans_on:
+        labels = [with_slogans(c, hits) for c, hits in zip(labels, slogan_hits(chunks))]
     payload: dict[str, object] = {
         "scrape_result_id": scrape_result_id,
         "model":            model,
         "prompt_version":   prompt_version,
-        "chunks": [chunk_payload(i, r) for i, r in enumerate(results)],
+        "chunks": [{"chunk_index": i, **c} for i, c in enumerate(labels)],
     }
     try:
         resp = post_sentiment_batch(payload)
@@ -230,7 +241,7 @@ def process_item(item: dict[str, object], llm: LLMClient, model: str, prompt_ver
         log.error("POST /sentiment-result-batch failed scrape_result_id=%d error=%s", scrape_result_id, e)
         return "post_error"
     log.info("scrape_result_id=%d labels=%s inserted=%s", scrape_result_id,
-             "".join("P" if r.label == "partisan" else "p" if r.score > 0 else "." for r in results), resp.get("inserted"))
+             "".join("P" if c["label"] == "partisan" else "p" if c["score"] > 0 else "." for c in labels), resp.get("inserted"))
     return "ok"
 
 
@@ -249,8 +260,9 @@ def main():
     thinking      = parse_thinking(os.environ.get("LLM_THINKING", ""))
     findings_version = os.environ.get("FINDINGS_VERSION", "off").strip()
     findings_on   = findings_version.lower() not in {"", "off"}
+    slogans_on    = parse_slogans(os.environ.get("SLOGANS_VERSION", "off"))
     prompt_version = reported_prompt_version(base_prompt_version, thinking,
-                                             findings_version if findings_on else None)
+                                             findings_version if findings_on else None, slogans_on)
     check_version = os.environ.get("CONTENT_CHECK_VERSION", "off").strip()
     checks_on     = check_version.lower() not in {"", "off"}
     max_tokens    = int(os.environ.get("LLM_MAX_TOKENS") or 0) or None
@@ -322,7 +334,7 @@ def main():
 
         for item in batch:
             post_heartbeat(worker_id, item.get("url") or None, "analyzing")
-            outcome = process_item(item, llm, model, prompt_version, chunk_chars, findings_on)
+            outcome = process_item(item, llm, model, prompt_version, chunk_chars, findings_on, slogans_on)
             if outcome in {"system_error", "post_error"}:
                 # Nothing was written for this item, so the batch is re-served on the next poll.
                 error_backoff.wait()

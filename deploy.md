@@ -478,6 +478,25 @@ docker compose --profile tools run --rm tools python tools/repair_sentiment.py
 docker compose --profile tools run --rm tools python tools/migrate.py
 ```
 
+### Turn on the slogan list
+
+With `SLOGANS_VERSION=s1`, campaign slogans are found with a fixed list as well as by the model, and labels are stored
+under a version ending in `+s1`. Earlier labels are copied to that version without asking the model, so every day on the
+site is counted the same way. Do this between scrape cycles:
+
+```bash
+docker compose stop sentiment-worker
+docker compose exec scheduler python tools/apply_slogans.py v3+think+x5 --dry-run
+docker compose exec scheduler python tools/apply_slogans.py v3+think+x5
+# set SLOGANS_VERSION=s1 in .env, then:
+docker compose up -d coordinator sentiment-worker
+docker compose exec scheduler python tools/refresh_views.py
+docker compose exec scheduler python tools/build_site.py
+```
+
+To go back, set `SLOGANS_VERSION=off`, delete the rows whose `prompt_version` ends in `+s1` and repeat the last two steps.
+The old labels are still there.
+
 ### Run the gap report
 Shows which CISA domains are missing from your database and which DB domains are no longer in the CISA registry:
 ```bash
