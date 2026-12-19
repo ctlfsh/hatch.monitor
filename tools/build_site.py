@@ -364,8 +364,12 @@ def load_archive(model: str, prompt_version: str, categories: dict[str, str]) ->
     """The snapshots, and for each text the flagged quotes it shares with another version of its page."""
     data = json.loads(ARCHIVE.read_text(encoding="utf-8"))
     if (data["model"], data["prompt_version"]) != (model, prompt_version.removesuffix(SUFFIX)):
-        sys.exit(f"ERROR: the v1 archive is labelled with {data['prompt_version']}, the live data with "
-                 f"{prompt_version}. Relabel and repack it (sentiment-worker/relabel_archive.py, tools/pack_archive.py).")
+        # Old and new labels must not be compared, but the live data can still be shown: a test stack stays on the
+        # previous prompt while prod moves to the version the archive was relabelled with.
+        print(f"WARNING: left out the v1 archive: it is labelled with {data['model']} {data['prompt_version']}, the live "
+              f"data with {model} {prompt_version}. Relabel and repack it (sentiment-worker/relabel_archive.py, "
+              f"tools/pack_archive.py).", file=sys.stderr)
+        return [], {}
     texts = data["texts"]
     if prompt_version.endswith(SUFFIX):
         for t in texts.values():
