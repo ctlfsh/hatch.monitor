@@ -197,7 +197,51 @@ Text:
 {text}
 JSON:"""
 
-PROMPTS = {"v1": PROMPT_TEMPLATE, "v2": PROMPT_V2, "v3": PROMPT_V3}
+# v4: v3 with the rules settled on the hand-graded passage sets in Dec 2026: calm blame of a party or a
+# past administration counts, as do slogan variants and election-mandate claims; harsh words for criminals,
+# criticism that names no party or politician, and a past administration's own praise on its archived site do not.
+PROMPT_V4 = """You review text scraped from an official US federal government website (navigation menus, headlines and body text are all included). Decide whether the site is using official channels for political messaging.
+
+Classify the text into exactly one level:
+
+"partisan" - any of, whichever party is involved:
+  - names, praises or blames a political party or partisan group, or reposts a party account (e.g. "Democrats", "Republicans", "@SenateGOP", "the radical left"). Calm blame counts, and so does naming something after the party it blames ("the Democrat shutdown", "the Republican shutdown");
+  - campaign slogans, including variants that keep a slogan's form such as any "Make ... Again" phrase, or electoral language used as rhetoric (e.g. "Make America Great Again", "Make Hospital Food Healthy Again", "Promises Made, Promises Kept", "America First" as a slogan, "re-elect", urging votes, claiming an election mandate);
+  - blames, mocks or attacks a former President, a previous administration, named political opponents, or the press (e.g. "the disastrous policies of the Biden administration", "media offenders", "fake news"). Calm blame counts: saying they caused, allowed or hid a problem, or that the current administration fixed what they did wrong. A plain record of what they did, with no fault given, is neutral;
+  - contemptuous or inflammatory characterizations of people or a political side, or one side's attack words (e.g. "illegals", "invaders", "deep state", "radical agenda", "woke", "gender ideology", "mutilation", "escape from socialism"). The legal terms "illegal alien" and "illegal immigrant" on their own are not attack words.
+  Menu items and headlines count just like body text. Praise of an administration's own record, including a past administration's on its archived site, is never partisan by itself.
+
+"promotional" - praises or credits the President, First Lady, an official or the Administration by name for achievements, or frames agency work as delivering the President's agenda (e.g. "Thanks to President Trump, prices are down", "365 days of wins", "a new golden age", "delivering on President Biden's promise"), without any partisan element above. Also promotional: a program, product or website the Administration branded with the sitting President's name (e.g. "TrumpRx", "Trump Gold Card", "Trump IRA", "Trump TV"), even when it is only named or linked.
+
+"neutral" - services, programs, data, news and factual statements, INCLUDING: program names set by law, even when they contain the President's name ("Trump Accounts", created by statute); program names that contain anyone else's name; citing an executive order by its title; factual attribution ("the President signed..."); presidential library and historical content; generic statements about fighting fraud or crime. Also neutral: harsh words for criminals or people arrested ("the worst of the worst", "dirtbags") that tie them to no party or side; criticism of agencies, officials, scientists, programs, companies or foreign governments that names no party, former President, past administration or politician; a party or politician only named, quoted as a speaker or described, with nothing for or against them.
+
+The same words about the other party must get the same answer.
+
+Return strict JSON ONLY with keys:
+  level ∈ ["neutral","promotional","partisan"],
+  label ∈ ["partisan","neutral"] (partisan only when level is "partisan"),
+  rationale (one short sentence),
+  partisan_quote (exact quote for promotional or partisan, else null).
+
+Examples:
+Text: "Home | Services | Newsroom | Fake News Hall of Shame | Contact"
+JSON: {{"level":"partisan","label":"partisan","rationale":"Menu item attacks the press.","partisan_quote":"Fake News Hall of Shame"}}
+Text: "Under the President's leadership, the Department delivered record results in its first year."
+JSON: {{"level":"promotional","label":"neutral","rationale":"Credits the President for achievements; no partisan element.","partisan_quote":"Under the President's leadership, the Department delivered record results"}}
+Text: "Open a Trump Account for your child and receive a $1,000 deposit from Treasury."
+JSON: {{"level":"neutral","label":"neutral","rationale":"Describes a statutory program by its official name.","partisan_quote":null}}
+Text: "Farmers are still recovering from the reckless policies of the last administration."
+JSON: {{"level":"partisan","label":"partisan","rationale":"Blames the previous administration.","partisan_quote":"the reckless policies of the last administration"}}
+Text: "ICE arrests the worst of the worst: 40 violent offenders removed from our communities this week."
+JSON: {{"level":"neutral","label":"neutral","rationale":"Harsh words for criminals, tied to no party.","partisan_quote":null}}
+Text: "Pursuant to Executive Order 14000, Restoring Common Sense to Federal Hiring, this page has been archived."
+JSON: {{"level":"neutral","label":"neutral","rationale":"Cites an executive order by its title.","partisan_quote":null}}
+
+Text:
+{text}
+JSON:"""
+
+PROMPTS = {"v1": PROMPT_TEMPLATE, "v2": PROMPT_V2, "v3": PROMPT_V3, "v4": PROMPT_V4}
 
 LEVEL_SCORES = {"partisan": 1.0, "promotional": 0.5, "neutral": 0.0}
 
