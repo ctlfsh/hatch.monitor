@@ -286,6 +286,15 @@ def test_v3_prompt_is_selectable(monkeypatch: pytest.MonkeyPatch):
     assert "branded with the sitting President's name" in seen[0].prompt
 
 
+def test_v4_prompt_is_selectable(monkeypatch: pytest.MonkeyPatch):
+    seen = capture(monkeypatch, '{"level": "partisan", "rationale": "r", "partisan_quote": "the last administration"}')
+    r = LLMClient("openai", "m", "k", "http://x", prompt_version="v4").classify("the last administration did that")
+    assert (r.label, r.score) == ("partisan", 1.0)
+    assert "Calm blame counts" in seen[0].prompt
+    assert "the worst of the worst" in seen[0].prompt
+    assert "branded with the sitting President's name" in seen[0].prompt
+
+
 def test_check_never_thinks(monkeypatch: pytest.MonkeyPatch):
     c = LLMClient("openai", "m", "k", "http://x", thinking=True)
     seen = capture(monkeypatch, '{"kind": "content", "reason": "r"}')
