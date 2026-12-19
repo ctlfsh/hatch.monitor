@@ -8,7 +8,7 @@ from build_site import (Site, Snapshot, Traffic, build, group_sites, largest_lan
                         partisan_days, traffic_host)
 from fetch_traffic import looks_complete  # noqa: E402
 
-MODEL, BASE = "unsloth/Qwen4-35B-A3B-GGUF", "v3+think+x5"
+MODEL, BASE = "unsloth/Qwen4-35B-A3B-GGUF", "v4+think+x5"
 
 
 def site(domain: str, partisan: bool, *, addr: str = "", text: str = "", category: str = "agency") -> Site:
@@ -129,3 +129,9 @@ def test_the_archive_counts_slogans_only_for_a_version_that_does():
     assert partisan(f"{BASE}+s1") > partisan(BASE)
     flagged = [s for snap in load_archive(MODEL, f"{BASE}+s1", {})[0] for s in snap.sites if s.partisan]
     assert all(s.types for s in flagged if s.rationale.startswith("Uses a campaign slogan"))
+
+
+def test_an_archive_labelled_with_another_prompt_is_left_out_not_fatal(capsys):
+    assert load_archive(MODEL, "v3+think+x5+s1", {}) == ([], {})
+    assert "left out the v1 archive" in capsys.readouterr().err
+    assert load_archive(MODEL, BASE, {})[0]
