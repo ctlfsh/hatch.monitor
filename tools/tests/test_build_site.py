@@ -8,7 +8,7 @@ from build_site import (Site, Snapshot, Traffic, build, group_sites, largest_lan
                         partisan_days, traffic_host)
 from fetch_traffic import looks_complete  # noqa: E402
 
-MODEL, BASE = "unsloth/Qwen4-35B-A3B-GGUF", "v3+think+x5"
+MODEL, BASE = "unsloth/Qwen4-35B-A3B-GGUF", "v4+think+x5"
 
 
 def site(domain: str, partisan: bool, *, addr: str = "", text: str = "", category: str = "agency") -> Site:
