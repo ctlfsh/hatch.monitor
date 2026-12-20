@@ -301,3 +301,43 @@ def test_check_never_thinks(monkeypatch: pytest.MonkeyPatch):
     c.check("text")
     assert seen[0].payload["chat_template_kwargs"] == {"enable_thinking": False}
     assert seen[0].payload["max_tokens"] == 256
+
+
+def test_429_exhausted_is_a_rate_limited_system_error(client: LLMClient, monkeypatch: pytest.MonkeyPatch):
+    serve(monkeypatch, FakeResp(429, {}, headers={"Retry-After": "7"}))
+    with pytest.raises(LLMSystemError) as e:
+        client.classify("text")
+    assert e.value.rate_limited
+
+
+def test_timeouts_are_not_rate_limited(client: LLMClient, monkeypatch: pytest.MonkeyPatch):
+    serve(monkeypatch, requests.Timeout("slow"))
+    with pytest.raises(LLMSystemError) as e:
+        client.classify("text")
+    assert not e.value.rate_limited
+
+
+@pytest.mark.parametrize("resp, up", [
+    (reply("OK"), True),
+    (FakeResp(200, {"error": {"message": "upstream"}}), False),
+    (FakeResp(503, {}), False),
+])
+def test_answers_needs_a_real_reply(client: LLMClient, monkeypatch: pytest.MonkeyPatch, resp: FakeResp, up: bool):
+    serve(monkeypatch, resp)
+    assert client.answers() is up
+
+
+@pytest.mark.parametrize("raw, level", [
+    ('<think>Draft: {"level":"neutral"} but the menu attacks the press.</think>\n'
+     '{"level":"partisan","label":"partisan","rationale":"r","partisan_quote":"Fake News"}', "partisan"),
+    ('Draft {"level":"neutral"}. Final: {"level":"partisan","label":"partisan","rationale":"a } inside",'
+     '"partisan_quote":"x"}', "partisan"),
+    ('{"level":"neutral","label":"neutral","rationale":"r","partisan_quote":null} trailing prose', "neutral"),
+])
+def test_the_last_json_object_is_the_answer(raw: str, level: str):
+    assert llm.extract_json_object(raw)["level"] == level
+
+
+def test_nested_findings_object_is_read_whole():
+    raw = 'Here: {"findings": [{"quote": "a", "type": "party"}, {"quote": "b", "type": "slogan"}]}'
+    assert len(llm.extract_json_object(raw)["findings"]) == 2

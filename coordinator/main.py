@@ -12,6 +12,7 @@ from datetime import datetime, timezone, timedelta
 from pathlib import Path
 from typing import Annotated, Literal
 
+import asyncpg
 from fastapi import Depends, FastAPI, HTTPException, Request, Response
 from fastapi.responses import JSONResponse
 from pydantic import AfterValidator, BaseModel, Field, field_validator
@@ -45,7 +46,7 @@ VALID_ROLES = {"admin", "scraper", "sentiment"}
 def stored_prompt_version(prompt_version: str, thinking: str, findings_version: str, slogans_version: str = "") -> str:
     """The version the sentiment worker reports with these settings (reported_prompt_version in its worker.py)."""
     v = f"{prompt_version}+think" if thinking.strip().lower() in {"on", "true", "1"} else prompt_version
-    added = (part.strip() for part in (findings_version, slogans_version))
+    added = (findings_version.strip(), slogans_version.strip().lower())  # the worker lowercases the slogan list
     return "+".join([v, *(part for part in added if part.lower() not in {"", "off"})])
 
 
@@ -89,6 +90,9 @@ def reload_keys(*_: object) -> None:
     raw: dict[str, object] = json.loads(KEYS_FILE.read_text()) if KEYS_FILE.exists() else {}
     loaded: dict[str, Caller] = {}
     for key, value in raw.items():
+        if not key.strip():  # a request without the header would match it
+            log.error("keys.json: empty key for %r — skipped", value)
+            continue
         caller = _normalize_entry(value)
         if caller is not None:
             loaded[key] = caller
@@ -97,7 +101,15 @@ def reload_keys(*_: object) -> None:
              sorted(f"{c.name}:{c.role}" for c in api_keys.values()))
 
 
-signal.signal(signal.SIGHUP, reload_keys)
+def reload_keys_on_signal(*_: object) -> None:
+    """SIGHUP runs this in the middle of whatever the server is doing, so no error may escape into it."""
+    try:
+        reload_keys()
+    except Exception:
+        log.exception("Keys not reloaded from %s; keeping the %d key(s) loaded before", KEYS_FILE, len(api_keys))
+
+
+signal.signal(signal.SIGHUP, reload_keys_on_signal)
 
 
 async def reclaim_loop():
@@ -119,13 +131,15 @@ async def lifespan(app: FastAPI):
     # Invariant: JOB_TIMEOUT_SECONDS must exceed the scrapers' FETCH_TIMEOUT plus ~60s of overhead,
     # or slow but legitimate fetches are reclaimed and their results 404.
     log.info("Job reclaim window: %ds", JOB_TIMEOUT_SECONDS)
+    # Only a missing table means no cycle. Any other error stops the start: with no cycle, results would be
+    # stored outside it and the scheduler would start another at once.
     try:
         state = await db.get_cycle_state(pool)
-        app.state.cycle_started_at = state['cycle_started_at'] if state else None
-        log.info("Cycle state loaded: cycle_started_at=%s", app.state.cycle_started_at)
-    except Exception:
-        log.warning("cycle_state table not found or unreadable — cycle_started_at set to None")
-        app.state.cycle_started_at = None
+    except asyncpg.UndefinedTableError:
+        log.warning("cycle_state table not found — cycle_started_at set to None")
+        state = None
+    app.state.cycle_started_at = state['cycle_started_at'] if state else None
+    log.info("Cycle state loaded: cycle_started_at=%s", app.state.cycle_started_at)
     log.info("Accepting labels from model=%s prompt_version=%s content_check=%s",
              SENTIMENT_MODEL, SENTIMENT_VERSION, CONTENT_CHECK_VERSION)
     asyncio.create_task(reclaim_loop())
@@ -212,11 +226,12 @@ def require_configured(model: str, version: str, expected: str) -> None:
 
 # ── request / response models ────────────────────────────────────────────────
 
-def without_nul(s: str) -> str:
-    return s.replace("\x00", "")  # Postgres cannot store it
+def storable(s: str) -> str:
+    """Postgres cannot store NUL, and a lone surrogate (a page's broken UTF-16) cannot be encoded at all."""
+    return s.replace("\x00", "").encode("utf-8", "replace").decode("utf-8")
 
 
-Text = Annotated[str, AfterValidator(without_nul)]
+Text = Annotated[str, AfterValidator(storable)]
 
 
 class HeartbeatPayload(BaseModel):

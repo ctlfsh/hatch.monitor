@@ -13,12 +13,13 @@ import logging
 import os
 import time
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from pathlib import Path
 
 import requests
 
-from llm import LLMClient, LLMContentError, LLMSystemError, chunk_text
-from worker import parse_thinking, reported_prompt_version, with_findings
+from llm import LLMClient, LLMContentError, LLMSystemError, checked_quote, chunk_text
+from worker import is_outage, parse_thinking, reported_prompt_version, with_findings
 
 MIN_WORDS = 50
 WORKERS = int(os.environ.get("RELABEL_WORKERS", 1))
@@ -49,12 +50,31 @@ def label(text_hash: str, text: str, llm: LLMClient, chunk_chars: int) -> dict[s
         return out
     chunks = chunk_text(text, chunk_chars=chunk_chars)
     results = [with_findings(c, r, llm) for c, r in ((c, llm.classify(c)) for c in chunks)]
+    results = [replace(r, partisan_quote=checked_quote(c, r)) for c, r in zip(chunks, results)]
     # Same choice as v_complete_classifications: partisan chunks first, then score, then page order.
     top = min(enumerate(results), key=lambda ir: (ir[1].label != "partisan", -ir[1].score, ir[0]))[1]
     findings = {(f.type, f.quote) for r in results for f in (r.findings or [])}
     return out | {"label": top.label, "score": max(r.score for r in results), "rationale": top.rationale,
                   "partisan_quote": top.partisan_quote, "chunk_count": len(chunks),
                   "findings": [{"type": t, "quote": q} for t, q in sorted(findings)]}
+
+
+def read_done(path: Path) -> list[dict[str, object]]:
+    """The lines written so far. A run killed mid-write can leave the last line cut off: drop it, so the
+    file stays readable (pack_archive.py reads every line) and the text is labelled again."""
+    if not path.exists():
+        return []
+    lines = path.read_text(encoding="utf-8").splitlines(keepends=True)
+    rows: list[dict[str, object]] = []
+    for n, line in enumerate(lines):
+        try:
+            rows.append(json.loads(line))
+        except json.JSONDecodeError:
+            if n != len(lines) - 1:
+                raise
+            log.warning("dropping a cut-off last line in %s", path)
+            path.write_text("".join(lines[:-1]), encoding="utf-8")
+    return rows
 
 
 def main() -> None:
@@ -69,7 +89,8 @@ def main() -> None:
     chunk_chars = int(os.environ.get("LLM_CHUNK_CHARS", 4000))
     llm = LLMClient(backend=os.environ["LLM_BACKEND"], model=model, api_key=os.environ.get("LLM_API_KEY", ""),
                     base_url=os.environ["LLM_BASE_URL"], timeout=int(os.environ.get("LLM_TIMEOUT", 120)),
-                    prompt_version=base, thinking=thinking, check_version=check, findings_version=findings)
+                    max_retries=int(os.environ.get("LLM_MAX_RETRIES", 3)),
+                    max_tokens=int(os.environ.get("LLM_MAX_TOKENS") or 0) or None, prompt_version=base, thinking=thinking, check_version=check, findings_version=findings)
     versions = {"model": model, "prompt_version": reported_prompt_version(base, thinking, findings),
                 "check_version": check}
 
@@ -80,11 +101,7 @@ def main() -> None:
             text = r.get("text") or ""
             if r.get("status") == 200 and len(text.split()) >= MIN_WORDS:
                 texts.setdefault(hashlib.sha256(text.encode()).hexdigest()[:16], text)
-    done: set[str] = set()
-    if args.out.exists():
-        with args.out.open(encoding="utf-8") as f:
-            done = {r["text_hash"] for r in map(json.loads, f)
-                    if all(r[k] == v for k, v in versions.items())}
+    done = {r["text_hash"] for r in read_done(args.out) if all(r[k] == v for k, v in versions.items())}
     todo = [(h, t) for h, t in texts.items() if h not in done]
     log.info("%d distinct texts, %d done, %d to do", len(texts), len(texts) - len(todo), len(todo))
 
@@ -92,10 +109,11 @@ def main() -> None:
         while True:
             try:
                 return label(*item, llm, chunk_chars) | versions
-            except LLMContentError as e:
-                log.warning("%s skipped: %s", item[0], str(e)[:200])
-                return None
-            except LLMSystemError as e:
+            except (LLMContentError, LLMSystemError) as e:
+                # As in the live worker: a refusal or timeout is the text's doing if the server still answers.
+                if not is_outage(e, llm):
+                    log.warning("%s skipped: %s", item[0], str(e)[:200])
+                    return None
                 log.warning("model unavailable, trying again in %ds: %s", RETRY_SECONDS, str(e)[:200])
                 time.sleep(RETRY_SECONDS)
 
@@ -106,7 +124,7 @@ def main() -> None:
             for result in pool.map(one, todo[i:i + batch]):
                 if result:
                     out.write(json.dumps(result, ensure_ascii=False) + "\n")
-            out.flush()
+                    out.flush()
             log.info("%d of %d", min(i + batch, len(todo)), len(todo))
 
 
