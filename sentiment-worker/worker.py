@@ -3,7 +3,7 @@ import os
 import socket
 import sys
 import time
-from dataclasses import replace
+from dataclasses import dataclass, replace
 
 import requests
 from dotenv import load_dotenv
@@ -254,6 +254,38 @@ def process_item(item: dict[str, object], llm: LLMClient, model: str, prompt_ver
     return "ok"
 
 
+@dataclass
+class OutageSuspect:
+    """The page whose processing last ended in an outage. A page whose abandoned requests keep the server busy
+    looks like an outage every time and is served first again, so the queue would never move past it."""
+    scrape_result_id: int | None = None
+
+
+def run_item(item: dict[str, object], llm: LLMClient, model: str, prompt_version: str, chunk_chars: int,
+             findings_on: bool, slogans_on: bool, suspect: OutageSuspect) -> str:
+    """process_item, except that a page that brings on an outage again as soon as the server answers is failed.
+    Until the server answers, the page is not tried: an outage that has not ended is nobody's fault."""
+    raw_id = item["scrape_result_id"]
+    scrape_result_id = raw_id if isinstance(raw_id, int) else int(str(raw_id))
+    again = scrape_result_id == suspect.scrape_result_id
+    if again and not llm.answers():
+        log.error("LLM still unavailable — backing off before retrying scrape_result_id=%d", scrape_result_id)
+        return "system_error"
+    outcome = process_item(item, llm, model, prompt_version, chunk_chars, findings_on, slogans_on)
+    if outcome == "system_error":
+        if again:
+            log.warning("scrape_result_id=%d brought on an outage again once the server answered; failing it",
+                        scrape_result_id)
+            report_failure(scrape_result_id, model, prompt_version,
+                           "brought on an outage again as soon as the server answered")
+            suspect.scrape_result_id = None
+            return "failed"
+        suspect.scrape_result_id = scrape_result_id
+    elif again and outcome != "post_error":
+        suspect.scrape_result_id = None
+    return outcome
+
+
 def main():
     if not COORDINATOR_URL:
         sys.exit("ERROR: COORDINATOR_URL env var is required")
@@ -294,6 +326,7 @@ def main():
 
     idle_backoff  = Backoff(base=5, cap=60)
     error_backoff = Backoff(base=5, cap=60)
+    suspect       = OutageSuspect()
 
     log.info("Starting. coordinator=%s model=%s prompt_version=%s content_check=%s",
              COORDINATOR_URL, model, prompt_version, check_version if checks_on else "off")
@@ -343,7 +376,7 @@ def main():
 
         for item in batch:
             post_heartbeat(worker_id, item.get("url") or None, "analyzing")
-            outcome = process_item(item, llm, model, prompt_version, chunk_chars, findings_on, slogans_on)
+            outcome = run_item(item, llm, model, prompt_version, chunk_chars, findings_on, slogans_on, suspect)
             if outcome in {"system_error", "post_error"}:
                 # Nothing was written for this item, so the batch is re-served on the next poll.
                 error_backoff.wait()
