@@ -259,3 +259,45 @@ def test_refused_findings_still_go_to_the_outage_check(sink: dict[str, list[obje
     llm.extract = extract
     assert worker.process_item(ITEM, llm, "m", "v4+x5", 4000, findings_on=True) == "system_error"
     assert sink["batches"] == [] and sink["failures"] == []
+
+
+class StallingLLM(FakeLLM):
+    """Times out on every chunk; the probe gets the answers given, one per call."""
+    def __init__(self, probes: list[bool]):
+        super().__init__([LLMSystemError("timed out")])
+        self.probes = probes
+
+    def answers(self) -> bool:
+        return self.probes.pop(0)
+
+
+def test_a_page_that_stalls_the_server_again_once_it_answers_is_failed(sink: dict[str, list[object]]):
+    # First try: the probe is stuck behind the page's own abandoned requests. Second try: the server answers
+    # before the page is sent, then the page stalls it again.
+    llm, suspect = StallingLLM([False, True, False]), worker.OutageSuspect()
+    assert worker.run_item(ITEM, llm, "m", "v1", 4000, False, False, suspect) == "system_error"
+    assert suspect.scrape_result_id == 7 and sink["failures"] == []
+    assert worker.run_item(ITEM, llm, "m", "v1", 4000, False, False, suspect) == "failed"
+    assert sink["failures"] == [(7, "brought on an outage again as soon as the server answered")]
+    assert suspect.scrape_result_id is None
+
+
+def test_a_page_is_not_retried_or_blamed_while_the_outage_lasts(sink: dict[str, list[object]]):
+    llm, suspect = StallingLLM([False, False, False]), worker.OutageSuspect()
+    for _ in range(3):
+        assert worker.run_item(ITEM, llm, "m", "v1", 4000, False, False, suspect) == "system_error"
+    assert sink["failures"] == [] and llm.probes == [] and suspect.scrape_result_id == 7
+
+
+def test_a_page_that_goes_through_after_an_outage_is_no_longer_suspect(sink: dict[str, list[object]]):
+    llm, suspect = FakeLLM([LLMSystemError("timed out"), NEUTRAL]), worker.OutageSuspect()
+    assert worker.run_item(ITEM, llm, "m", "v1", 4000, False, False, suspect) == "system_error"
+    llm.up = True
+    assert worker.run_item(ITEM, llm, "m", "v1", 4000, False, False, suspect) == "ok"
+    assert suspect.scrape_result_id is None and sink["failures"] == [] and len(sink["batches"]) == 1
+
+
+def test_an_outage_on_another_page_does_not_fail_the_suspect(sink: dict[str, list[object]]):
+    llm, suspect = StallingLLM([False, False]), worker.OutageSuspect(scrape_result_id=99)
+    assert worker.run_item(ITEM, llm, "m", "v1", 4000, False, False, suspect) == "system_error"
+    assert sink["failures"] == [] and suspect.scrape_result_id == 7
