@@ -99,5 +99,18 @@ def test_stored_version_matches_the_worker() -> None:
     assert callable(worker_version)
     for thinking, flag in (("on", True), ("off", False), ("", None)):
         for findings, name in (("x5", "x5"), ("off", None)):
-            for slogans, on in (("s1", True), ("off", False), ("", False)):
+            for slogans, on in (("s1", True), ("S1", True), ("off", False), ("", False)):
                 assert main.stored_prompt_version("v3", thinking, findings, slogans) == worker_version("v3", flag, name, on)
+
+
+def test_text_postgres_cannot_take_is_cleaned() -> None:
+    assert main.storable("a\ud800b\x00c") == "a?bc"
+
+
+def test_an_empty_key_is_never_loaded(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    keys = tmp_path / "keys.json"
+    keys.write_text('{"": {"name": "x", "role": "admin"}, "k": {"name": "y", "role": "scraper"}}')
+    monkeypatch.setattr(main, "KEYS_FILE", keys)
+    monkeypatch.setattr(main, "api_keys", {})
+    main.reload_keys()
+    assert list(main.api_keys) == ["k"]

@@ -62,6 +62,14 @@ def test_pages_that_answer_202_or_mention_a_shutdown_get_a_label() -> None:
     run(test)
 
 
+def test_a_limited_cycle_scrapes_only_the_urls_it_picks() -> None:
+    async def test(pool: asyncpg.Pool) -> None:
+        await pool.execute("INSERT INTO urls (domain, url) VALUES ('a.gov', 'https://a.gov/b')")
+        count, _, _ = await db.start_cycle(pool, limit=1)
+        assert (count, await pool.fetchval("SELECT count(*) FROM urls WHERE needs_scraping")) == (1, 1)
+    run(test)
+
+
 def test_starting_a_cycle_records_it() -> None:
     async def test(pool: asyncpg.Pool) -> None:
         _, _, started = await db.start_cycle(pool, started_by="t")

@@ -59,7 +59,9 @@ async def start_cycle(
         async with conn.transaction():
             paused = [r["id"] for r in await conn.fetch(
                 f"SELECT id FROM urls WHERE active AND {LONG_BLOCKED}")]
-            await conn.execute("UPDATE urls SET needs_scraping = false WHERE id = ANY($1::int[])", paused)
+            # Only the URLs picked below are scraped this cycle: new URLs and ones left over from the last
+            # cycle would otherwise be scraped too, past the limit.
+            await conn.execute("UPDATE urls SET needs_scraping = false WHERE needs_scraping")
             result = await conn.execute("""
                 UPDATE urls
                 SET needs_scraping = true, scrape_attempts = 0
