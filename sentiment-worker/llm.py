@@ -20,25 +20,31 @@ def extract_json_object(s: str) -> dict:
     s = s.strip()
     s = re.sub(r"^```(?:json)?|```$", "", s, flags=re.IGNORECASE | re.MULTILINE).strip()
     s = re.sub(r"<\|[^>]*\|>", "", s)
+    s = re.sub(r"<think>.*?</think>", "", s, flags=re.S).strip()
 
     try:
         return json.loads(s)
     except Exception:
         pass
 
-    start = s.find("{")
-    if start == -1:
+    # The answer comes last: an earlier object is a draft in leftover reasoning or prose.
+    decoder = json.JSONDecoder()
+    last: dict | None = None
+    i = s.find("{")
+    if i == -1:
         raise ValueError("No JSON object start found.")
-    depth = 0
-    for i in range(start, len(s)):
-        if s[i] == "{":
-            depth += 1
-        elif s[i] == "}":
-            depth -= 1
-            if depth == 0:
-                candidate = s[start:i+1]
-                return json.loads(candidate)
-    raise ValueError("No balanced JSON object found.")
+    while i != -1:
+        try:
+            obj, end = decoder.raw_decode(s, i)
+        except ValueError:
+            i = s.find("{", i + 1)
+            continue
+        if isinstance(obj, dict):
+            last = obj
+        i = s.find("{", end)
+    if last is None:
+        raise ValueError("No balanced JSON object found.")
+    return last
 
 
 def sanitize_text(text: str, max_chars: int = 4000) -> str:
@@ -395,8 +401,16 @@ def check_sample(text: str) -> str:
 T = TypeVar("T")
 
 
+class RateLimited(RuntimeError):
+    """A 429: the provider is limiting us, whatever page was sent."""
+
+
 class LLMSystemError(Exception):
     """Provider/network/auth problem. Not the item's fault: back off, don't record a failure."""
+
+    def __init__(self, message: str, rate_limited: bool = False):
+        super().__init__(message)
+        self.rate_limited = rate_limited
 
 
 class LLMContentError(Exception):
@@ -408,6 +422,7 @@ class LLMRejectedError(LLMContentError):
 
 
 NO_RETRY_SYSTEM = {401, 402, 403}
+EXTRACT_MAX_TOKENS = 2048
 MAX_TIMEOUTS = 2
 
 
@@ -463,7 +478,7 @@ class LLMClient:
         prompt = self.extract_prompt.format(level=level, allowed=self.extract_allowed[level], text=sanitized,
                                             flagged=flagged)
         thinking = False if self.thinking is not None else None
-        found = self._request(prompt, 1024, _parse_extract, thinking)
+        found = self._request(prompt, EXTRACT_MAX_TOKENS, _parse_extract, thinking)
         source = _norm_quote(sanitized)
         return [f for f in found
                 if _norm_quote(f.quote) in source and (level == "partisan" or f.type in PROMOTIONAL_FINDING_TYPES)]
@@ -512,7 +527,7 @@ class LLMClient:
                     log.warning("429 rate limited — retrying in %ds", retry_after)
                     time.sleep(retry_after)
                     backoff = min(backoff * 2, 60)
-                    last_err = RuntimeError("429 rate limited")
+                    last_err = RateLimited("429 rate limited")
                     continue
                 if resp.status_code >= 500:
                     last_err = RuntimeError(f"HTTP {resp.status_code}")
@@ -534,7 +549,8 @@ class LLMClient:
                 time.sleep(backoff)
                 backoff = min(backoff * 2, 60)
 
-        raise LLMSystemError(f"LLM failed after {tries} attempts: {last_err}")
+        raise LLMSystemError(f"LLM failed after {tries} attempts: {last_err}",
+                             rate_limited=isinstance(last_err, RateLimited))
 
     def answers(self) -> bool:
         """Whether the server answers a tiny request: tells one bad page from a server that is down."""
@@ -545,7 +561,7 @@ class LLMClient:
                 headers=self._headers(), timeout=60)
         except requests.RequestException:
             return False
-        return resp.status_code == 200
+        return resp.status_code == 200 and _reply_text(resp) is not None
 
     def _parse(self, raw: str) -> ClassificationResult:
         try:

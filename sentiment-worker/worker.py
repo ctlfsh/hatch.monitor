@@ -129,7 +129,10 @@ def parse_thinking(value: str) -> bool | None:
 
 
 def is_outage(e: Exception, llm: LLMClient) -> bool:
-    """An unreadable reply is the page's doing. A refusal or a timeout is too, if the server still answers others."""
+    """An unreadable reply is the page's doing. A refusal or a timeout is too, if the server still answers others.
+    Rate limiting never is: the probe often gets through once the limit window has passed."""
+    if isinstance(e, LLMSystemError) and e.rate_limited:
+        return True
     if isinstance(e, (LLMRejectedError, LLMSystemError)):
         return not llm.answers()
     return not isinstance(e, LLMContentError)
@@ -189,12 +192,18 @@ def reported_prompt_version(prompt_version: str, thinking: bool | None, findings
 
 
 def with_findings(chunk: str, r: ClassificationResult, llm: LLMClient) -> ClassificationResult:
-    """Typed phrases for a flagged chunk; a neutral chunk gets []. Raises like classify."""
-    if r.label == "partisan":
-        return replace(r, findings=llm.extract(chunk, "partisan", r.partisan_quote))
-    if r.score > 0:
-        return replace(r, findings=llm.extract(chunk, "promotional", r.partisan_quote))
-    return replace(r, findings=[])
+    """Typed phrases for a flagged chunk; a neutral chunk gets []. An unreadable list keeps the label with
+    findings None, so the page is still stored. Raises like classify for system errors and refusals."""
+    if r.score == 0 and r.label != "partisan":
+        return replace(r, findings=[])
+    try:
+        return replace(r, findings=llm.extract(chunk, "partisan" if r.label == "partisan" else "promotional",
+                                               r.partisan_quote))
+    except LLMRejectedError:
+        raise
+    except LLMContentError as e:
+        log.warning("findings unreadable, label kept without them: %s", str(e)[:200])
+        return replace(r, findings=None)
 
 
 def process_item(item: dict[str, object], llm: LLMClient, model: str, prompt_version: str,

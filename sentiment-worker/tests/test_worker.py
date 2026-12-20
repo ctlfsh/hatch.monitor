@@ -227,3 +227,35 @@ def test_a_quote_that_is_not_on_the_page_is_replaced():
     assert quote("The Democrats closed the government", "partisan", [praise]) is None
     assert quote("Many thanks", "neutral", [praise]) == "Thanks to the Secretary"
     assert quote("made up", "partisan", None) is None
+
+
+def test_rate_limit_is_an_outage_even_when_the_probe_gets_through(sink: dict[str, list[object]]):
+    llm = FakeLLM([LLMSystemError("429", rate_limited=True)])
+    llm.up = True
+    assert worker.process_item(ITEM, llm, "m", "v1", 4000) == "system_error"
+    assert sink["failures"] == []
+
+
+def test_unreadable_findings_keep_the_label(sink: dict[str, list[object]]):
+    llm = FakeLLM([PARTISAN])
+
+    def extract(chunk: str, level: str, flagged_quote: str | None = None) -> list[Finding]:
+        raise LLMContentError("cut off at the token limit")
+
+    llm.extract = extract
+    item = ITEM | {"text": "q is on the page"}
+    assert worker.process_item(item, llm, "m", "v4+x5", 4000, findings_on=True) == "ok"
+    (payload,) = sink["batches"]
+    assert isinstance(payload, dict)
+    assert [(c["label"], c["findings"], c["partisan_quote"]) for c in payload["chunks"]] == [("partisan", None, "q")]
+
+
+def test_refused_findings_still_go_to_the_outage_check(sink: dict[str, list[object]]):
+    llm = FakeLLM([PARTISAN])
+
+    def extract(chunk: str, level: str, flagged_quote: str | None = None) -> list[Finding]:
+        raise LLMRejectedError("HTTP 400: The model has crashed")
+
+    llm.extract = extract
+    assert worker.process_item(ITEM, llm, "m", "v4+x5", 4000, findings_on=True) == "system_error"
+    assert sink["batches"] == [] and sink["failures"] == []
