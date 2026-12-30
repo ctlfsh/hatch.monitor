@@ -1,5 +1,5 @@
 """Notify what changed in the current scrape cycle: pages that turned partisan or stopped, new
-shutdown notices, and a low-priority summary. Run by the scheduler once a cycle is classified.
+shutdown notices, and a daily summary. Run by the scheduler once a cycle is classified.
 
   docker compose exec scheduler python tools/cycle_report.py --dry-run
 """
@@ -229,7 +229,7 @@ def summary_message(status: CycleStatus, rates: list[Rate], unfinished: bool) ->
         lines.append(f"Set aside after repeated failures: {failing}")
     warn = (unfinished or pct_failed > ALERT_FAILED_PCT or t["newly_failed"] > ALERT_NEW_FAILURES
             or len(blocked) >= ALERT_NEW_BLOCKED or unclassified > ALERT_UNCLASSIFIED)
-    return "Daily summary" + (": needs a look" if warn else ""), "\n".join(lines), "high" if warn else "low"
+    return "Daily summary" + (": needs a look" if warn else ""), "\n".join(lines), "high" if warn else "default"
 
 
 def fetch_status() -> CycleStatus:
