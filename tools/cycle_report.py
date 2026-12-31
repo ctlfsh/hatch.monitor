@@ -219,7 +219,8 @@ def summary_message(status: CycleStatus, rates: list[Rate], unfinished: bool) ->
                      f"{r['distinct_pages']}{was}); {r['partisan_pct']}% of domains "
                      f"({r['partisan_count']} of {r['total_classified']})")
     lines.append(f"Scraped: {t['good']} of {t['total']}. Failed: {t['failed']} ({pct_failed:.0f}%), "
-                 f"{t['newly_failed']} of them new, {t['no_website']} no website, {t['blocked']} blocked")
+                 f"{t['newly_failed']} of them new, {t['no_website']} no website, {t['not_public']} not public, "
+                 f"{t['blocked']} blocked")
     if blocked:
         more = f" and {len(blocked) - 10} more" if len(blocked) > 10 else ""
         lines.append(f"Newly blocked: {', '.join(blocked[:10])}{more}")

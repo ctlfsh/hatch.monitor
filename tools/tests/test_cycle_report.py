@@ -70,7 +70,7 @@ def test_shutdown_wording():
 
 
 def test_summary_priority():
-    run = {"total": 100, "good": 80, "failed": 20, "newly_failed": 1, "no_website": 5, "blocked": 2}
+    run = {"total": 100, "good": 80, "failed": 20, "newly_failed": 1, "no_website": 5, "not_public": 3, "blocked": 2}
     status: CycleStatus = {"this_run": run, "sentiment_runs": {"unclassified": 0}, "sentiment_failing": 0, "newly_blocked_domains": ["a.gov"]}
     assert summary_message(status, [], False)[2] == "default"
     assert summary_message(status, [], True)[2] == "high"
