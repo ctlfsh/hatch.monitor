@@ -77,3 +77,31 @@ def test_starting_a_cycle_records_it() -> None:
         assert row is not None
         assert (row["cycle_started_at"], row["started_by"], row["complete"]) == (started, "t", None)
     run(test)
+
+
+def test_refusals_from_a_site_that_is_not_public_are_not_blocks_until_it_loads() -> None:
+    async def test(pool: asyncpg.Pool) -> None:
+        async def refuse() -> None:
+            await pool.execute("UPDATE urls SET needs_scraping = true, scrape_attempts = 0")
+            await pool.execute("DELETE FROM domain_throttle")
+            job = await db.claim_job(pool, "w", 3)
+            assert job is not None
+            await db.complete_job(pool, job["job_id"], 403, None, None, 0, None, "blocked: HTTP 403", NOW,
+                                  cycle_started_at=started)
+
+        async def counts() -> tuple[int, int, int]:
+            status = await db.get_status(pool, cycle_started_at=started)
+            for run_ in (status["this_run"], status["all_time"]):
+                assert run_["failed"] == run_["blocked"] + run_["not_public"]
+            return tuple(status["this_run"][k] for k in ("good", "blocked", "not_public"))
+
+        _, _, started = await db.start_cycle(pool)
+        await refuse()
+        assert await counts() == (0, 1, 0)
+        await pool.execute("UPDATE urls SET not_public = 'staff login'")
+        assert await counts() == (0, 0, 1)
+        await scrape(pool, 200)
+        assert await pool.fetchval("SELECT not_public FROM urls") is None
+        await refuse()
+        assert await counts() == (0, 1, 0)
+    run(test)
